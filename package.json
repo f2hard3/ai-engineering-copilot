@@ -7,15 +7,20 @@
     "dev": "tsx src/app/server.ts",
     "cli": "tsx src/cli.ts",
     "clean": "rm -rf dist",
-    "build": "npm run clean && tsc",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
     "start": "node dist/app/server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "tsx --test src/services/__tests__/*.test.ts src/mcp/__tests__/*.test.ts",
+    "lint": "eslint src --max-warnings 0",
+    "rag:index": "tsx src/rag/chroma-index.ts",
+    "rag:eval": "tsx src/rag/chroma-eval-test.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1168.0",
+    "@aws-sdk/lib-dynamodb": "^3.1168.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "chromadb": "^3.5.0",
     "dotenv": "^18.0.5",
@@ -23,8 +28,13 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.4",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.73.0"
   }
 }

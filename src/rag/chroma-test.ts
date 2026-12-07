@@ -110,6 +110,7 @@ async function storeChunks(
         space: "cosine",
       },
     },
+    embeddingFunction: null,
   });
 
   await collection.upsert({

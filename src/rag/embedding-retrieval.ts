@@ -1,11 +1,5 @@
-
-import OpenAI from "openai";
-import "dotenv/config";
+import { openai } from "../lib/openai.js";
 import type { Chunk, RetrievedChunk } from "./retrieval.js";
-
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 export async function createEmbeddings(
   texts: string[],

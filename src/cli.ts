@@ -1,8 +1,16 @@
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { runBugWorkflow } from "./services/bug-workflow.js";
-import { createJiraTicket } from "./integrations/jira/client.js";
-import { sendSlackMessage } from "./integrations/slack/client.js";
+
+import {
+  approveApproval,
+  createBugApproval,
+  executeApprovedWorkflow,
+  rejectApproval,
+} from "./services/approval-service.js";
+import { closeMcpClient } from "./mcp/client.js";
+import { canCreateJiraTicket } from "./services/ticket-approval.js";
+import { logError } from "./lib/logger.js";
+
 
 async function confirmAction(message: string): Promise<boolean> {
   const rl = createInterface({ input, output });
@@ -27,34 +35,62 @@ async function main(): Promise<void> {
 
   console.log("Step 1: Investigating the bug...");
 
-  const workflow = await runBugWorkflow(bugReport);
+  const approvalRecord = await createBugApproval(bugReport);
+  const { workflow, approvalId } = approvalRecord;
 
   console.log(workflow.investigation.summary);
+
+  console.log("\nJira ticket validation:");
+  console.log(workflow.validation.summary);
+
+  for (const finding of workflow.validation.findings) {
+    console.log(`[${finding.status}] ${finding.claim}`);
+  }
+
+  if (!canCreateJiraTicket(workflow.validation)) {
+    console.log(
+      "\nJira ticket creation blocked because validation found unsupported claims.",
+    );
+
+    for (const finding of workflow.validation.findings) {
+      if (finding.status === "unsupported") {
+        console.log(`- ${finding.claim}`);
+        console.log(`  Reason: ${finding.reason}`);
+      }
+    }
+
+    await rejectApproval(approvalId);
+
+    process.exitCode = 1;
+    return;
+  }
 
   const approved = await confirmAction("Create this Jira ticket?");
 
   if (!approved) {
-    console.log("\nJira ticket creation cancelled.");
+    await rejectApproval(approvalId);
+    console.log("\nJira ticket creation rejected by human.");
     return;
   }
 
-  const result = await createJiraTicket(workflow.ticket);
+  await approveApproval(approvalId);
+
+  const result = await executeApprovedWorkflow(approvalId);
 
   console.log("\nFinal result:");
   console.log(JSON.stringify(result, null, 2));
-
-  await sendSlackMessage(
-    [
-      "Jira ticket created successfully",
-      `Ticket: <${result.url}|${result.ticketId}>`,
-      `Priority: ${workflow.ticket.priority}`,
-      `Summary: ${workflow.ticket.title}`,
-    ].join("\n"),
-  );
 }
 
-main().catch((error) => {
-  console.error("\nApplication error:");
-  console.error(error);
-  process.exitCode = 1;
-});
+main()
+  .catch((error) => {
+    logError("Application error", error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    try {
+      await closeMcpClient();
+    } catch (error) {
+      logError("Failed to close MCP client", error);
+      process.exitCode = 1;
+    }
+  });

@@ -1,3 +1,6 @@
+
+const isProduction = process.env.NODE_ENV === "production";
+
 export function logInfo(
   message: string,
   context: Record<string, unknown> = {},
@@ -17,20 +20,22 @@ export function logError(
   error: unknown,
   context: Record<string, unknown> = {},
 ): void {
+  const errorDetails =
+    error instanceof Error
+      ? {
+          name: error.name,
+          ...(isProduction ? {} : { stack: error.stack }),
+        }
+      : {
+          name: "UnknownError",
+        };
+
   console.error(
     JSON.stringify({
       level: "error",
       timestamp: new Date().toISOString(),
       message,
-      error:
-        error instanceof Error
-          ? {
-              name: error.name,
-              stack: error.stack,
-            }
-          : {
-              name: "UnknownError",
-            },
+      error: errorDetails,
       ...context,
     }),
   );

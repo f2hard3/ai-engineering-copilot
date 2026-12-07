@@ -4,6 +4,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { retrieveFromChroma } from "../rag/chroma-retrieval.js";
+import {
+  getGitHubFile,
+  searchGitHubCode,
+  searchGitHubIssues,
+  searchGitHubPullRequests,
+  GitHubCodeToolResultSchema,
+  GitHubFileToolResultSchema,
+  GitHubIssuesToolResultSchema,
+  GitHubPullRequestsToolResultSchema,
+} from "../integrations/github/client.js";
 
 const server = new McpServer({
   name: "ai-engineering-copilot",
@@ -52,17 +62,21 @@ server.registerTool(
     },
   },
   async ({ query }) => {
-    const token = process.env.GITHUB_TOKEN;
-    const repository = process.env.GITHUB_REPO || "fastify/fastify";
+    const rawResult = await searchGitHubIssues(
+      JSON.stringify({ query }),
+    );
 
-    if (!token) {
+    const result =
+      GitHubIssuesToolResultSchema.safeParse(rawResult);
+
+    if (!result.success) {
       return {
         content: [
           {
             type: "text" as const,
             text: JSON.stringify({
               success: false,
-              error: "Missing GITHUB_TOKEN environment variable.",
+              error: "Unexpected GitHub integration result.",
             }),
           },
         ],
@@ -70,105 +84,172 @@ server.registerTool(
       };
     }
 
-    const searchQuery = `${query} repo:${repository} is:issue`;
-    const url = new URL("https://api.github.com/search/issues");
-    url.searchParams.set("q", searchQuery);
-    url.searchParams.set("per_page", "5");
+    if (!result.data.success) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(result.data, null, 2),
+          },
+        ],
+        isError: true,
+      };
+    }
 
-    try {
-      const response = await fetch(url, {
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${token}`,
-          "X-GitHub-Api-Version": "2022-11-28",
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify(result.data, null, 2),
         },
-      });
+      ],
+    };
+  },
+);
 
-      if (!response.ok) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({
-                success: false,
-                error: `GitHub Issues API request failed with status ${response.status}.`,
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
+server.registerTool(
+  "search_github_code",
+  {
+    description:
+      "Search GitHub source code for relevant implementation details in the configured repository.",
+    inputSchema: {
+      query: z
+        .string()
+        .min(1)
+        .describe("Keywords describing the code or implementation to find."),
+    },
+  },
+  async ({ query }) => {
+    const rawResult = await searchGitHubCode(
+      JSON.stringify({ query }),
+    );
 
-      const data: unknown = await response.json();
+    const result = GitHubCodeToolResultSchema.safeParse(rawResult);
 
-      const schema = z.object({
-        total_count: z.number(),
-        incomplete_results: z.boolean(),
-        items: z.array(
-          z.object({
-            number: z.number(),
-            title: z.string(),
-            html_url: z.url(),
-            state: z.string(),
-            body: z.string().nullable(),
-          }),
-        ),
-      });
-
-      const parsed = schema.safeParse(data);
-
-      if (!parsed.success) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({
-                success: false,
-                error: "Unexpected GitHub Issues API response format.",
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      const result = {
-        success: true,
-        repository,
-        query,
-        totalCount: parsed.data.total_count,
-        incompleteResults: parsed.data.incomplete_results,
-        issues: parsed.data.items.map((issue) => ({
-          number: issue.number,
-          title: issue.title,
-          url: issue.html_url,
-          state: issue.state,
-          body: issue.body?.slice(0, 3000) ?? "",
-        })),
-      };
-
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-      };
-    } catch {
+    if (!result.success) {
       return {
         content: [
           {
             type: "text" as const,
             text: JSON.stringify({
               success: false,
-              error: "Network error while contacting GitHub Issues API.",
+              error: "Unexpected GitHub code search result.",
             }),
           },
         ],
         isError: true,
       };
     }
+
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify(result.data, null, 2),
+        },
+      ],
+      isError: !result.data.success,
+    };
+  },
+);
+
+server.registerTool(
+  "get_github_file",
+  {
+    description:
+      "Retrieve a source file from the configured GitHub repository.",
+    inputSchema: {
+      path: z
+        .string()
+        .min(1)
+        .describe("Repository-relative path of the file."),
+      ref: z
+        .string()
+        .optional()
+        .describe("Optional Git reference such as a branch or commit."),
+    },
+  },
+  async ({ path, ref }) => {
+    const rawResult = await getGitHubFile(
+      JSON.stringify({
+        path,
+        ...(ref ? { ref } : {}),
+      }),
+    );
+
+    const result = GitHubFileToolResultSchema.safeParse(rawResult);
+
+    if (!result.success) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({
+              success: false,
+              error: "Unexpected GitHub file result.",
+            }),
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify(result.data, null, 2),
+        },
+      ],
+      isError: !result.data.success,
+    };
+  },
+);
+
+server.registerTool(
+  "search_github_pull_requests",
+  {
+    description:
+      "Search GitHub pull requests related to the investigated bug or implementation.",
+    inputSchema: {
+      query: z
+        .string()
+        .min(1)
+        .describe("Keywords describing the pull request or related change."),
+    },
+  },
+  async ({ query }) => {
+    const rawResult = await searchGitHubPullRequests(
+      JSON.stringify({ query }),
+    );
+
+    const result =
+      GitHubPullRequestsToolResultSchema.safeParse(rawResult);
+
+    if (!result.success) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({
+              success: false,
+              error: "Unexpected GitHub pull request result.",
+            }),
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify(result.data, null, 2),
+        },
+      ],
+      isError: !result.data.success,
+    };
   },
 );
 

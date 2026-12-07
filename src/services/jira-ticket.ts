@@ -100,6 +100,7 @@ export async function proposeJiraTicket(
 ): Promise<JiraTicketInput> {
   const response = await openai.responses.create({
     model,
+    max_output_tokens: 800,
     instructions: `
       You are a software engineering assistant.
       Create a Jira ticket proposal based on the bug report and investigation summary.
@@ -151,6 +152,7 @@ export async function validateJiraTicket(
 ): Promise<TicketValidationResult> {
   const response = await openai.responses.create({
     model,
+    max_output_tokens: 2000,
     instructions: `
       You are a careful software engineering reviewer.
 
@@ -213,6 +215,12 @@ export async function validateJiraTicket(
       name: "validate_jira_ticket",
     },
   });
+
+  if (response.status !== "completed") {
+    throw new Error(
+      `Jira ticket validation response was not completed: status=${response.status}, reason=${response.incomplete_details?.reason ?? "unknown"}`,
+    );
+  }
 
   const functionCall = response.output.find(
     (item) =>

@@ -4,8 +4,8 @@ import { createEmbeddings } from "./embedding-retrieval.js";
 import type { RetrievedChunk } from "./retrieval.js";
 
 const chroma = new ChromaClient({
-  host: "localhost",
-  port: 8000,
+  host: process.env.CHROMA_HOST || "localhost",
+  port: Number(process.env.CHROMA_PORT || 8000),
   ssl: false,
 });
 
@@ -13,7 +13,8 @@ export async function retrieveFromChroma(
   query: string,
   topK = 3,
   minScore = 0,
-  collectionName = "fastify_issues",
+  collectionName =
+    process.env.CHROMA_COLLECTION || "fastify_issues_basic",
 ): Promise<RetrievedChunk[]> {
   if (!query.trim() || topK <= 0) {
     return [];

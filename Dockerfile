@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 
-COPY tsconfig.json ./
+COPY tsconfig*.json ./
 COPY src ./src
 
 RUN npm run build
@@ -16,6 +16,8 @@ FROM node:26-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
+ENV MCP_SERVER_COMMAND=node
+ENV MCP_SERVER_ARGS='["dist/mcp/server.js"]'
 
 COPY package*.json ./
 RUN npm ci --omit=dev

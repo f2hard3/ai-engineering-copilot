@@ -4,10 +4,6 @@ import { openai, model } from "../lib/openai.js";
 import { logInfo } from "../lib/logger.js";
 import { logError } from "../lib/logger.js";
 import {
-  searchGitHubCode,
-  getGitHubFile,
-  searchGitHubIssues,
-  searchGitHubPullRequests,
   GitHubCodeToolResultSchema,
   GitHubFileToolResultSchema,
   GitHubIssuesToolResultSchema,
@@ -17,6 +13,8 @@ import {
   type GitHubIssuesToolResult,
   type GitHubPullRequestsToolResult,
 } from "../integrations/github/client.js";
+import type { RetrievedChunk } from "../rag/retrieval.js";
+import { callMcpTool } from "../mcp/client.js";
 
 export type InvestigationEvidence = {
   tool:
@@ -35,6 +33,7 @@ export type InvestigationEvidence = {
 export type InvestigationResult = {
   summary: string;
   searchEvidence: InvestigationEvidence[];
+  ragEvidence: RetrievedChunk[];
 };
 
 const MAX_SEARCH_CALLS = 3;
@@ -117,29 +116,13 @@ const getGitHubFileTool: OpenAI.Responses.Tool = {
   strict: true,
 };
 
-type ToolHandler = (rawArguments: string) => Promise<unknown>;
-
-const toolRegistry: Record<string, ToolHandler> = {
-  search_github_code: searchGitHubCode,
-  search_github_issues: searchGitHubIssues,
-  search_github_pull_requests: searchGitHubPullRequests,
-  get_github_file: getGitHubFile,
-};
-
 async function executeTool(
   name: string,
   rawArguments: string,
 ): Promise<unknown> {
-  const handler = toolRegistry[name];
+  const args = JSON.parse(rawArguments) as Record<string, unknown>;
 
-  if (!handler) {
-    return {
-      success: false,
-      error: `Unknown tool: ${name}`,
-    };
-  }
-
-  return handler(rawArguments);
+  return callMcpTool(name, args);
 }
 
 export async function investigateBug(
@@ -150,8 +133,45 @@ export async function investigateBug(
 
   const openaiStartedAt = Date.now();
 
+  let ragEvidence: RetrievedChunk[] = [];
+
+  const ragStartedAt = Date.now();
+
+  try {
+    const ragResult = await callMcpTool("search_knowledge_base", {
+      query: bugReport,
+      limit: 3,
+      minScore: 0.4,
+    });
+
+    if (
+      typeof ragResult !== "object" ||
+      ragResult === null ||
+      !("results" in ragResult) ||
+      !Array.isArray(ragResult.results)
+    ) {
+      throw new Error("Invalid RAG result returned by MCP.");
+    }
+
+    ragEvidence = ragResult.results as RetrievedChunk[];
+
+    logInfo("RAG retrieval completed", {
+      resultCount: ragEvidence.length,
+      durationMs: Date.now() - ragStartedAt,
+    });
+  } catch (error) {
+    logError(
+      "RAG retrieval failed; continuing without RAG evidence",
+      error,
+      {
+        durationMs: Date.now() - ragStartedAt,
+      },
+    );
+  }
+
   let response = await openai.responses.create({
     model,
+    max_output_tokens: 1200,
     instructions: `
       You are a software investigation assistant.
       Use GitHub code search to investigate the reported bug.
@@ -204,7 +224,41 @@ export async function investigateBug(
       - Do not retrieve files when search results are unrelated to the reported bug.
       - Base code-level conclusions only on the retrieved file contents.
     `,
-    input: bugReport,
+    input: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: `
+    Bug report:
+    ${bugReport}
+
+    Internal knowledge retrieved from the RAG system:
+    ${
+      ragEvidence.length > 0
+        ? ragEvidence
+            .map(
+              (evidence, index) => `
+    [${index + 1}]
+    Source: ${evidence.source}
+    Score: ${evidence.score.toFixed(4)}
+    Content:
+    ${evidence.content}
+    `,
+            )
+            .join("\n")
+        : "No relevant internal knowledge was found."
+    }
+
+    Use the internal knowledge as supporting evidence only.
+    Do not treat it as verified repository evidence.
+    Distinguish internal knowledge from GitHub evidence and hypotheses.
+            `.trim(),
+          },
+        ],
+      },
+    ],
     tools: [
       searchTool,
       searchIssuesTool,
@@ -217,6 +271,9 @@ export async function investigateBug(
 
   logInfo("OpenAI investigation call completed", {
     durationMs: Date.now() - openaiStartedAt,
+    inputTokens: response.usage?.input_tokens,
+    outputTokens: response.usage?.output_tokens,
+    totalTokens: response.usage?.total_tokens,
   });
 
   while (true) {
@@ -228,6 +285,7 @@ export async function investigateBug(
       return {
         summary: response.output_text,
         searchEvidence,
+        ragEvidence,
       };
     }
 
@@ -334,6 +392,7 @@ export async function investigateBug(
 
     response = await openai.responses.create({
       model,
+      max_output_tokens: 1200,
       instructions: `
         You are a software investigation assistant.
         Use search results to summarize the investigation.
@@ -386,6 +445,9 @@ export async function investigateBug(
 
     logInfo("OpenAI follow-up call completed", {
       durationMs: Date.now() - followUpStartedAt,
+      inputTokens: response.usage?.input_tokens,
+      outputTokens: response.usage?.output_tokens,
+      totalTokens: response.usage?.total_tokens,
     });
   }
 }

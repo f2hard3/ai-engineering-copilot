@@ -1,137 +1,150 @@
 # AI Engineering Copilot
 
-**An AI-powered bug investigation assistant that combines GitHub evidence, internal knowledge retrieval, and structured issue analysis.**
+**An AI-powered bug investigation and approval workflow that combines GitHub evidence, RAG-based knowledge retrieval, and human-controlled Jira and Slack execution.**
 
-AI Engineering Copilot helps engineers investigate software bugs by gathering relevant evidence from GitHub and an internal knowledge base, then generating structured investigation results and Jira ticket proposals.
+AI Engineering Copilot helps engineers investigate software bugs by collecting evidence from GitHub and a vector knowledge base, generating an investigation summary and a validated Jira proposal, and presenting the result for human review before external actions are executed.
 
-The project explores practical AI engineering patterns, including tool calling, RAG, evaluation, MCP, API design, observability, and production-oriented architecture.
+The project demonstrates practical AI engineering patterns such as LLM tool calling, Retrieval-Augmented Generation (RAG), evaluation, Model Context Protocol (MCP), approval workflows, API security, structured logging, and containerization.
 
 ---
 
 ## Features
 
-- **AI-powered Bug Investigation**  
-  Uses OpenAI models to investigate bug reports through multiple steps.
+- **AI-powered bug investigation** — Uses OpenAI models to analyze bug reports and produce structured investigation results.
+- **GitHub integration** — Retrieves relevant issues, code, files, and pull requests from a configurable repository.
+- **RAG knowledge retrieval** — Uses OpenAI embeddings and ChromaDB to retrieve relevant technical documentation and issue context.
+- **MCP tool integration** — Connects the agent to GitHub and knowledge-retrieval tools through the Model Context Protocol.
+- **Jira proposal generation and validation** — Produces a structured ticket proposal and checks its claims against available evidence.
+- **Human-in-the-loop approval** — Supports approval or rejection before Jira creation. Unsupported validation findings block approval in the UI.
+- **Jira and Slack execution** — Creates the approved Jira ticket and then sends a Slack notification.
+- **Approval state tracking** — Tracks approval, Jira execution, and Slack notification states independently.
+- **Web approval dashboard and CLI** — Supports both an HTTP API with a React UI and an interactive command-line workflow.
+- **API protection and rate limiting** — Supports bearer-token authentication and a per-client request limit.
+- **Structured logging and Docker** — Uses structured application logs and a multi-stage, non-root Docker runtime.
 
-- **GitHub Integration**  
-  Searches GitHub issues, code, files, and pull requests to collect relevant evidence.
+## Workflow
 
-- **Retrieval-Augmented Generation (RAG)**  
-  Retrieves relevant technical knowledge from an internal vector database.
+```text
+Bug Report
+    |
+    v
+HTTP API / CLI
+    |
+    v
+Bug Investigation Workflow
+    |
+    +----------------------+----------------------+
+    |                                             |
+    v                                             v
+GitHub Evidence                              RAG Retrieval
+    |                                             |
+    +----------------------+----------------------+
+                           |
+                           v
+                    OpenAI Investigation
+                           |
+                           v
+                    Jira Proposal
+                           |
+                           v
+                     Validation
+                           |
+                           v
+                    Human Approval
+                      /       \
+                 Reject      Approve
+                               |
+                               v
+                         Create Jira
+                               |
+                               v
+                       Send Slack Notice
+```
 
-- **Jira Ticket Generation**  
-  Generates structured Jira ticket proposals based on investigation results.
-
-- **Ticket Validation**  
-  Validates generated ticket proposals before further use.
-
-- **MCP Integration**  
-  Explores Model Context Protocol (MCP) for connecting AI agents with external tools.
-
-- **Human Approval**  
-  Includes a human confirmation step before Jira ticket creation in the CLI workflow.
-
-- **Structured Logging**  
-  Records application events, execution times, and errors using structured JSON logs.
-
-- **Docker Support**  
-  Provides a containerized environment with a non-root runtime user.
-
----
+The HTTP endpoint creates an approval record and returns its ID. The dashboard then retrieves the record and allows an authorized user to review the investigation, approve or reject it, and execute the approved workflow.
 
 ## Architecture
 
-```text
-                 Bug Report
-                     |
-                     v
-              HTTP API / CLI
-                     |
-                     v
-               Bug Workflow
-                     |
-          +----------+----------+
-          |                     |
-          v                     v
-   Bug Investigation      Jira Proposal
-          |                     |
-          v                     v
-     OpenAI Agent          Validation
-          |
-     +----+----------------+
-     |                     |
-     v                     v
- GitHub Tools         Internal Knowledge
-     |                     |
-     v                     v
- GitHub API              RAG
-                           |
-                           v
-                    Vector Database
+The backend separates HTTP routing, workflow orchestration, external integrations, and persistence:
 
-              Investigation Result
-                     |
-                     v
-                 Jira Proposal
-                     |
-                     v
-               Human Approval
-                     |
-                     v
-                 Jira API
-```
+- `app` and `routes` expose the HTTP API.
+- `services` coordinate investigation, validation, approval, and execution.
+- `integrations` contain GitHub, Jira, and Slack clients.
+- `mcp` hosts the MCP server and client-side connection logic.
+- `rag` contains chunking, embedding, retrieval, sample data, and evaluation utilities.
+- `frontend` contains the React approval dashboard.
 
-The architecture separates HTTP routing, business logic, and external integrations to keep the application modular and maintainable.
+Approval persistence depends on the runtime environment:
 
----
+| Environment | Store | Behavior |
+|---|---|---|
+| Development | In-memory store | Approval records are lost when the server process restarts |
+| Production | Amazon DynamoDB | Approval records are persisted in the configured table |
+
+The production DynamoDB table uses `approvalId` as its key. The pending-approval query also expects a `status-createdAt-index` global secondary index with `status` as the partition key and `createdAt` as the sort key.
 
 ## Tech Stack
 
-| Category | Technology |
+| Area | Technology |
 |---|---|
-| Language | TypeScript |
-| Runtime | Node.js |
+| Language | TypeScript (ES modules) |
+| Runtime | Node.js 26 |
+| Backend | Node.js HTTP server |
 | AI | OpenAI API |
-| Backend | Node.js HTTP Server |
 | Validation | Zod |
-| Source Control Integration | GitHub API |
-| Issue Tracking | Jira API |
+| Source control integration | GitHub API |
+| Issue tracking | Jira API |
 | Messaging | Slack API |
-| RAG | Embeddings, Chroma |
-| Agent Integration | Model Context Protocol (MCP) |
+| Agent tools | Model Context Protocol (MCP) |
+| RAG / vector database | OpenAI embeddings, ChromaDB |
+| Persistence | In-memory development store, DynamoDB in production |
+| Frontend | React, Vite, TypeScript |
 | Containerization | Docker |
-
----
 
 ## Project Structure
 
 ```text
-src/
-├── app/
-│   └── server.ts
-├── integrations/
-│   ├── github/
-│   │   └── client.ts
-│   ├── jira/
-│   │   └── client.ts
-│   └── slack/
-│       └── client.ts
-├── lib/
-│   ├── logger.ts
-│   └── openai.ts
-├── mcp/
-│   ├── agent.ts
-│   ├── client.ts
-│   └── server.ts
-├── rag/
-│   ├── evaluation.ts
-│   └── ...
-├── routes/
-│   └── bug.ts
-└── services/
-    ├── bug-investigation.ts
-    ├── bug-workflow.ts
-    └── jira-ticket.ts
+.
+├── frontend/
+│   └── src/
+│       ├── App.tsx
+│       ├── api.ts
+│       └── types.ts
+├── src/
+│   ├── app/
+│   │   └── server.ts
+│   ├── integrations/
+│   │   ├── github/
+│   │   ├── jira/
+│   │   └── slack/
+│   ├── lib/
+│   │   ├── logger.ts
+│   │   └── openai.ts
+│   ├── mcp/
+│   │   ├── agent.ts
+│   │   ├── client.ts
+│   │   └── server.ts
+│   ├── rag/
+│   │   ├── dataset.ts
+│   │   ├── chroma-index.ts
+│   │   ├── chroma-retrieval.ts
+│   │   ├── embedding-retrieval.ts
+│   │   └── ...
+│   ├── routes/
+│   │   ├── approval.ts
+│   │   └── bug.ts
+│   └── services/
+│       ├── approval-service.ts
+│       ├── approval-store.ts
+│       ├── bug-investigation.ts
+│       ├── bug-workflow.ts
+│       ├── jira-ticket.ts
+│       ├── slack-message.ts
+│       └── ticket-approval.ts
+├── .env.example
+├── Dockerfile
+├── package.json
+└── README.md
 ```
 
 ---
@@ -140,237 +153,351 @@ src/
 
 ### Prerequisites
 
-- Node.js
-- npm
-- OpenAI API key
-- GitHub personal access token
-
-Additional credentials are required for Jira and Slack integrations.
+- Node.js 26 and npm
+- An OpenAI API key
+- A running ChromaDB instance (default: `localhost:8000`)
+- GitHub credentials for GitHub API operations
+- Jira and Slack credentials if those integrations are to be executed
+- AWS credentials and a DynamoDB table when running in production
 
 ### Installation
 
 ```bash
 git clone https://github.com/f2hard3/ai-engineering-copilot.git
-
 cd ai-engineering-copilot
 
 npm install
+cp .env.example .env
 ```
+
+Configure the values in `.env`. Do not commit this file or expose its credentials.
 
 ### Environment Variables
 
-Create a `.env` file in the project root.
+| Variable | Description | Default / Requirement |
+|---|---|---|
+| `OPENAI_API_KEY` | OpenAI API key | Required |
+| `OPENAI_MODEL` | OpenAI model | `gpt-4.1-mini` |
+| `GITHUB_TOKEN` | GitHub API token | Required for authenticated GitHub operations |
+| `GITHUB_REPO` | Repository to investigate | `fastify/fastify` in GitHub client defaults |
+| `JIRA_BASE_URL` | Jira site URL | Required for Jira integration |
+| `JIRA_EMAIL` | Jira account email | Required for Jira integration |
+| `JIRA_API_TOKEN` | Jira API token | Required for Jira integration |
+| `JIRA_PROJECT_KEY` | Jira project key | Required for Jira integration |
+| `SLACK_BOT_TOKEN` | Slack bot token | Required for Slack notifications |
+| `SLACK_CHANNEL_ID` | Slack destination channel | Required for Slack notifications |
+| `CHROMA_HOST` | ChromaDB host | `localhost` |
+| `CHROMA_PORT` | ChromaDB port | `8000` |
+| `CHROMA_COLLECTION` | RAG collection name | `fastify_issues_basic` |
+| `API_ACCESS_TOKEN` | Bearer token for HTTP API access | Optional in development; required in production |
+| `NODE_ENV` | Runtime environment | `development` |
+| `PORT` | HTTP server port | `3000` |
+| `AWS_REGION` | AWS region used by DynamoDB | `ap-northeast-1` in code; set explicitly for deployment |
+| `APPROVALS_TABLE_NAME` | DynamoDB table for approval records | Required in production |
 
-```env
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-4.1-mini
+The application loads `.env` through `dotenv` in its OpenAI/MCP modules. In production, provide environment variables through the deployment environment rather than relying on a local `.env` file.
 
-GITHUB_TOKEN=
-GITHUB_REPO=fastify/fastify
-
-JIRA_BASE_URL=
-JIRA_EMAIL=
-JIRA_API_TOKEN=
-JIRA_PROJECT_KEY=
-
-SLACK_BOT_TOKEN=
-SLACK_CHANNEL_ID=
-
-PORT=3000
-NODE_ENV=development
-```
-
-Never commit your `.env` file or expose API credentials.
-
-### Run the Development Server
+### Run the Backend
 
 ```bash
 npm run dev
 ```
 
-The server starts at:
+The API listens on `http://localhost:3000` by default.
 
-```text
-http://localhost:3000
+### Run the Frontend
+
+In a second terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
-### Investigate a Bug
+The Vite development server proxies `/bugs` and `/approvals` requests to the backend at `http://localhost:3000`.
 
-Send a POST request to the investigation endpoint:
+Open the local URL printed by Vite in the terminal.
+
+### Investigate a Bug Through the API
+
+In development, if `API_ACCESS_TOKEN` is not configured, the API does not require bearer authentication:
 
 ```bash
 curl -X POST http://localhost:3000/bugs/investigate \
   -H "Content-Type: application/json" \
-  -d '{
-    "bugReport": "Describe the bug here"
-  }'
+  -d '{"bugReport":"Describe the bug here"}'
 ```
+
+If `API_ACCESS_TOKEN` is configured, include the bearer token:
+
+```bash
+curl -X POST http://localhost:3000/bugs/investigate \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"bugReport":"Describe the bug here"}'
+```
+
+The endpoint returns an `approvalId` and the initial approval status. Use that ID to retrieve the investigation and validation details:
+
+```bash
+curl http://localhost:3000/approvals/<approval-id> \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN"
+```
+
+### HTTP API
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/bugs/investigate` | Starts an investigation and creates an approval record |
+| `GET` | `/approvals/:id` | Retrieves an approval record and workflow results |
+| `POST` | `/approvals/:id/approve` | Approves a pending proposal |
+| `POST` | `/approvals/:id/reject` | Rejects a pending proposal |
+| `POST` | `/approvals/:id/execute` | Executes the approved Jira and Slack workflow |
+
+When `API_ACCESS_TOKEN` is set, requests must include `Authorization: Bearer <token>`. Production startup fails closed if `API_ACCESS_TOKEN` is missing. The HTTP server also applies a rate limit of 60 requests per client per 60-second window.
+
+### Run the CLI
+
+```bash
+npx tsx src/cli.ts "Describe the bug here"
+```
+
+The CLI displays the investigation and validation results, blocks Jira creation when unsupported findings are present, and asks for human confirmation before executing the approved workflow.
+
+---
+
+## RAG Utilities
+
+The sample dataset currently contains Fastify issue #7038, issue #3266, and the Fastify validation and serialization documentation.
+
+The RAG scripts include indexing and retrieval/evaluation experiments. The indexing utility creates evaluation collections named `fastify_issues_basic_eval` and `fastify_issues_recursive_eval`; it refuses to overwrite the collection configured as `CHROMA_COLLECTION`.
+
+```bash
+npm run rag:index
+npm run rag:eval
+```
+
+Make sure ChromaDB is running and the OpenAI and ChromaDB environment variables are configured before running these utilities.
+
+## Tests, Linting, and Build
+
+```bash
+npm test
+npm run lint
+npx tsc --noEmit
+npm run build
+```
+
+The production build writes compiled output to `dist/`. The build script cleans `dist/` before compiling.
+
+The frontend has its own scripts:
+
+```bash
+cd frontend
+npm run lint
+npm run build
+```
+
+## Docker
+
+Build the backend image from the repository root:
+
+```bash
+docker build -t ai-engineering-copilot .
+```
+
+Run it with the required runtime environment variables and access to ChromaDB and AWS services:
+
+```bash
+docker run --rm -p 3000:3000 \
+  -e NODE_ENV=production \
+  -e PORT=3000 \
+  -e API_ACCESS_TOKEN="$API_ACCESS_TOKEN" \
+  -e OPENAI_API_KEY="$OPENAI_API_KEY" \
+  -e GITHUB_TOKEN="$GITHUB_TOKEN" \
+  -e GITHUB_REPO="${GITHUB_REPO:-fastify/fastify}" \
+  -e CHROMA_HOST="$CHROMA_HOST" \
+  -e CHROMA_PORT="${CHROMA_PORT:-8000}" \
+  -e CHROMA_COLLECTION="${CHROMA_COLLECTION:-fastify_issues_basic}" \
+  -e APPROVALS_TABLE_NAME="$APPROVALS_TABLE_NAME" \
+  -e AWS_REGION="${AWS_REGION:-ap-southeast-2}" \
+  ai-engineering-copilot
+```
+
+Provide Jira and Slack variables as well if those integrations are to be used. The container runs as the non-root `node` user. AWS credentials must be supplied using an appropriate AWS credential mechanism, and the task or instance role must have permission to access the approval table.
+
+The Docker image contains the backend service; the React frontend is developed and built separately.
 
 ---
 
 ## Engineering Focus
 
-This project is being developed with a focus on practical AI engineering and production readiness.
-
-Key engineering areas include:
-
-- Modular backend architecture
-- LLM tool calling and orchestration
-- Retrieval-Augmented Generation and evaluation
-- External API integrations
-- Input validation and error handling
-- Structured logging and observability
-- Security and credential management
-- Cost control and resource management
-- Human-in-the-loop workflows
-- Docker-based deployment
-
----
+- Modular backend architecture and workflow orchestration
+- LLM tool calling and MCP-based tool integration
+- RAG chunking, embedding, retrieval, and evaluation
+- Evidence-grounded Jira proposal generation and validation
+- Human-in-the-loop approval and execution state management
+- External API integration and error handling
+- Bearer-token authentication and rate limiting
+- Structured logging and operational visibility
+- Container security and deployment readiness
 
 ## Project Status
 
-This is an ongoing engineering project.
+This is an active engineering project. The repository includes the backend investigation and approval workflow, GitHub/Jira/Slack integrations, MCP tools, RAG utilities and sample data, a React approval dashboard, automated tests, linting, and a Dockerfile.
 
-The current implementation includes the core bug investigation workflow, GitHub integration, Jira proposal generation and validation, RAG evaluation experiments, MCP integration, and a Dockerized HTTP service.
-
-Further improvements are planned around security, cost control, monitoring, and production deployment.
+AWS production infrastructure and deployment are not documented as completed deployments. Production mode is designed to use DynamoDB for approval persistence and requires the corresponding table and runtime configuration.
 
 ---
 
 # AI Engineering Copilot（日本語）
 
-**GitHubの証拠情報と社内ナレッジ検索を組み合わせ、ソフトウェアの不具合調査を支援するAIアシスタントです。**
+**GitHubの証拠情報とRAGによるナレッジ検索を組み合わせ、人間の承認を経てJiraとSlackの処理を実行するAI不具合調査ワークフローです。**
 
-AI Engineering Copilotは、GitHubと社内ナレッジベースから関連情報を収集し、構造化された調査結果とJiraチケットの提案を生成するプロジェクトです。
+AI Engineering Copilotは、GitHubとベクトルデータベースから関連情報を収集し、調査結果と検証済みのJiraチケット案を生成します。外部サービスへの操作を実行する前に、人間が内容を確認・承認できる仕組みを備えています。
 
-LLMのTool Calling、RAG、評価、MCP、API設計、Observabilityなど、実践的なAI Engineeringの技術を取り入れています。
+Tool Calling、RAG、評価、Model Context Protocol（MCP）、承認ワークフロー、APIセキュリティ、構造化ログ、コンテナ化など、実践的なAI Engineeringのパターンを扱います。
 
 ---
 
 ## 主な機能
 
-- **AIによる不具合調査**  
-  OpenAIのモデルを活用し、複数のステップで不具合を調査します。
+- **AIによる不具合調査** — OpenAIモデルを利用して不具合レポートを分析し、構造化された調査結果を生成します。
+- **GitHub連携** — 設定されたリポジトリからIssue、コード、ファイル、Pull Requestなどの関連情報を取得します。
+- **RAGによるナレッジ検索** — OpenAI EmbeddingsとChromaDBを利用して、関連する技術ドキュメントやIssueを検索します。
+- **MCPツール連携** — Model Context Protocolを通じて、AIエージェントからGitHubおよびナレッジ検索ツールを利用します。
+- **Jiraチケット案の生成と検証** — 構造化されたチケット案を作成し、利用可能な証拠に基づいて内容を検証します。
+- **Human-in-the-Loop承認** — Jiraチケット作成前に人間が承認または却下できます。UIでは未サポートの検証結果がある場合、承認をブロックします。
+- **Jira・Slack連携** — 承認後にJiraチケットを作成し、その後Slack通知を送信します。
+- **承認状態の管理** — 承認、Jira実行、Slack通知の状態を個別に管理します。
+- **WebダッシュボードとCLI** — HTTP APIとReact UI、および対話型CLIの両方からワークフローを実行できます。
+- **API保護とレート制限** — Bearer Token認証とクライアント単位のリクエスト制限に対応します。
+- **構造化ログとDocker** — 構造化ログを出力し、非rootユーザーで動作するマルチステージDockerイメージを提供します。
 
-- **GitHub連携**  
-  GitHub Issues、コード、ファイル、Pull Requestsを検索し、調査に必要な情報を収集します。
+## ワークフロー
 
-- **RAG（検索拡張生成）**  
-  社内ナレッジベースから関連する技術情報を検索します。
+```text
+Bug Report
+    |
+    v
+HTTP API / CLI
+    |
+    v
+Bug Investigation Workflow
+    |
+    +----------------------+----------------------+
+    |                                             |
+    v                                             v
+GitHub Evidence                              RAG Retrieval
+    |                                             |
+    +----------------------+----------------------+
+                           |
+                           v
+                    OpenAI Investigation
+                           |
+                           v
+                    Jira Proposal
+                           |
+                           v
+                     Validation
+                           |
+                           v
+                    Human Approval
+                      /       \
+                  Reject      Approve
+                               |
+                               v
+                         Create Jira
+                               |
+                               v
+                       Send Slack Notice
+```
 
-- **Jiraチケット生成**  
-  調査結果に基づいて、構造化されたJiraチケットの提案を生成します。
-
-- **チケット検証**  
-  生成されたチケットの内容を検証します。
-
-- **MCP連携**  
-  Model Context Protocol（MCP）を利用したAIエージェントと外部ツールの連携を検証します。
-
-- **Human-in-the-Loop**  
-  CLIワークフローでは、Jiraチケット作成前に人間による確認を行います。
-
-- **構造化ログ**  
-  JSON形式でアプリケーションのイベント、実行時間、エラーを記録します。
-
-- **Docker対応**  
-  非rootユーザーで実行するコンテナ環境を提供します。
-
----
+HTTPエンドポイントは調査を開始して承認レコードを作成し、そのIDを返します。ダッシュボードはそのIDを使って調査・検証結果を取得し、ユーザーが内容を確認したうえで承認、却下、実行できます。
 
 ## アーキテクチャ
 
-```text
-                 Bug Report
-                     |
-                     v
-              HTTP API / CLI
-                     |
-                     v
-               Bug Workflow
-                     |
-          +----------+----------+
-          |                     |
-          v                     v
-   Bug Investigation      Jira Proposal
-          |                     |
-          v                     v
-     OpenAI Agent          Validation
-          |
-     +----+----------------+
-     |                     |
-     v                     v
- GitHub Tools         Internal Knowledge
-     |                     |
-     v                     v
- GitHub API              RAG
-                           |
-                           v
-                    Vector Database
+バックエンドはHTTPルーティング、ワークフロー制御、外部サービス連携、データ永続化を分離しています。
 
-              Investigation Result
-                     |
-                     v
-                 Jira Proposal
-                     |
-                     v
-               Human Approval
-                     |
-                     v
-                 Jira API
-```
+- `app` と `routes` はHTTP APIを提供します。
+- `services` は調査、検証、承認、実行の各処理を調整します。
+- `integrations` はGitHub、Jira、Slackのクライアントを管理します。
+- `mcp` はMCPサーバーとクライアント接続処理を管理します。
+- `rag` はチャンク分割、Embedding、検索、サンプルデータ、評価用ユーティリティを含みます。
+- `frontend` はReactによる承認ダッシュボードです。
 
-HTTPルーティング、ビジネスロジック、外部サービスとの連携を分離し、保守性と拡張性を考慮した構成にしています。
+承認データの保存先は実行環境によって異なります。
 
----
+| 環境 | 保存先 | 動作 |
+|---|---|---|
+| 開発環境 | インメモリストア | サーバープロセスの再起動で承認レコードは失われます |
+| 本番環境 | Amazon DynamoDB | 設定されたテーブルに承認レコードを永続化します |
+
+本番用DynamoDBテーブルでは`approvalId`をキーとして使用します。また、保留中の承認を検索する処理では、パーティションキーを`status`、ソートキーを`createdAt`とする`status-createdAt-index`というGlobal Secondary Indexを想定しています。
 
 ## 技術スタック
 
-| カテゴリー | 技術 |
+| 分野 | 技術 |
 |---|---|
-| 言語 | TypeScript |
-| ランタイム | Node.js |
-| AI | OpenAI API |
+| 言語 | TypeScript（ES Modules） |
+| ランタイム | Node.js 26 |
 | バックエンド | Node.js HTTP Server |
+| AI | OpenAI API |
 | バリデーション | Zod |
-| ソースコード管理 | GitHub API |
+| ソースコード連携 | GitHub API |
 | チケット管理 | Jira API |
 | メッセージング | Slack API |
-| RAG | Embeddings、Chroma |
-| エージェント連携 | Model Context Protocol (MCP) |
+| エージェントツール | Model Context Protocol（MCP） |
+| RAG / ベクトルDB | OpenAI Embeddings、ChromaDB |
+| データ永続化 | 開発環境：メモリ、本番環境：DynamoDB |
+| フロントエンド | React、Vite、TypeScript |
 | コンテナ | Docker |
-
----
 
 ## プロジェクト構成
 
 ```text
-src/
-├── app/
-│   └── server.ts
-├── integrations/
-│   ├── github/
-│   │   └── client.ts
-│   ├── jira/
-│   │   └── client.ts
-│   └── slack/
-│       └── client.ts
-├── lib/
-│   ├── logger.ts
-│   └── openai.ts
-├── mcp/
-│   ├── agent.ts
-│   ├── client.ts
-│   └── server.ts
-├── rag/
-│   ├── evaluation.ts
-│   └── ...
-├── routes/
-│   └── bug.ts
-└── services/
-    ├── bug-investigation.ts
-    ├── bug-workflow.ts
-    └── jira-ticket.ts
+.
+├── frontend/
+│   └── src/
+│       ├── App.tsx
+│       ├── api.ts
+│       └── types.ts
+├── src/
+│   ├── app/
+│   │   └── server.ts
+│   ├── integrations/
+│   │   ├── github/
+│   │   ├── jira/
+│   │   └── slack/
+│   ├── lib/
+│   │   ├── logger.ts
+│   │   └── openai.ts
+│   ├── mcp/
+│   │   ├── agent.ts
+│   │   ├── client.ts
+│   │   └── server.ts
+│   ├── rag/
+│   │   ├── dataset.ts
+│   │   ├── chroma-index.ts
+│   │   ├── chroma-retrieval.ts
+│   │   ├── embedding-retrieval.ts
+│   │   └── ...
+│   ├── routes/
+│   │   ├── approval.ts
+│   │   └── bug.ts
+│   └── services/
+│       ├── approval-service.ts
+│       ├── approval-store.ts
+│       ├── bug-investigation.ts
+│       ├── bug-workflow.ts
+│       ├── jira-ticket.ts
+│       ├── slack-message.ts
+│       └── ticket-approval.ts
+├── .env.example
+├── Dockerfile
+├── package.json
+└── README.md
 ```
 
 ---
@@ -379,95 +506,198 @@ src/
 
 ### 必要な環境
 
-- Node.js
-- npm
+- Node.js 26、npm
 - OpenAI APIキー
-- GitHub Personal Access Token
-
-JiraおよびSlackとの連携には、それぞれの認証情報が必要です。
+- 起動済みのChromaDB（デフォルト：`localhost:8000`）
+- GitHub API操作用の認証情報
+- JiraおよびSlackを実行する場合は、それぞれの認証情報
+- 本番環境ではAWS認証情報とDynamoDBテーブル
 
 ### インストール
 
 ```bash
 git clone https://github.com/f2hard3/ai-engineering-copilot.git
-
 cd ai-engineering-copilot
 
 npm install
+cp .env.example .env
 ```
+
+`.env`の値を設定してください。認証情報を含むファイルをGitにコミットしたり、外部に公開したりしないでください。
 
 ### 環境変数
 
-プロジェクトのルートディレクトリに `.env` ファイルを作成します。
+| 変数 | 説明 | デフォルト / 要件 |
+|---|---|---|
+| `OPENAI_API_KEY` | OpenAI APIキー | 必須 |
+| `OPENAI_MODEL` | OpenAIモデル | `gpt-4.1-mini` |
+| `GITHUB_TOKEN` | GitHub APIトークン | 認証付きGitHub操作で必要 |
+| `GITHUB_REPO` | 調査対象リポジトリ | GitHubクライアントのデフォルトは`fastify/fastify` |
+| `JIRA_BASE_URL` | JiraサイトURL | Jira連携で必須 |
+| `JIRA_EMAIL` | Jiraアカウントのメールアドレス | Jira連携で必須 |
+| `JIRA_API_TOKEN` | Jira APIトークン | Jira連携で必須 |
+| `JIRA_PROJECT_KEY` | Jiraプロジェクトキー | Jira連携で必須 |
+| `SLACK_BOT_TOKEN` | Slack Bot Token | Slack通知で必須 |
+| `SLACK_CHANNEL_ID` | 通知先Slackチャンネル | Slack通知で必須 |
+| `CHROMA_HOST` | ChromaDBホスト | `localhost` |
+| `CHROMA_PORT` | ChromaDBポート | `8000` |
+| `CHROMA_COLLECTION` | RAGコレクション名 | `fastify_issues_basic` |
+| `API_ACCESS_TOKEN` | HTTP API用Bearer Token | 開発環境では任意、本番環境では必須 |
+| `NODE_ENV` | 実行環境 | `development` |
+| `PORT` | HTTPサーバーポート | `3000` |
+| `AWS_REGION` | DynamoDBで使用するAWSリージョン | コード上のデフォルトは`ap-northeast-1`。デプロイ時は明示的に設定 |
+| `APPROVALS_TABLE_NAME` | 承認レコードを保存するDynamoDBテーブル | 本番環境で必須 |
 
-```env
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-4.1-mini
+アプリケーションはOpenAI/MCPモジュールで`dotenv`を読み込みます。本番環境ではローカルの`.env`ファイルに依存せず、デプロイ環境から環境変数を設定してください。
 
-GITHUB_TOKEN=
-GITHUB_REPO=fastify/fastify
-
-JIRA_BASE_URL=
-JIRA_EMAIL=
-JIRA_API_TOKEN=
-JIRA_PROJECT_KEY=
-
-SLACK_BOT_TOKEN=
-SLACK_CHANNEL_ID=
-
-PORT=3000
-NODE_ENV=development
-```
-
-`.env` ファイルをGitにコミットしたり、API認証情報を公開したりしないでください。
-
-### 開発サーバーの起動
+### バックエンドの起動
 
 ```bash
 npm run dev
 ```
 
-サーバーは以下のURLで起動します。
+デフォルトでは`http://localhost:3000`でAPIサーバーが起動します。
 
-```text
-http://localhost:3000
+### フロントエンドの起動
+
+別のターミナルで実行します。
+
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
-### 不具合調査の実行
+Vite開発サーバーは`/bugs`と`/approvals`へのリクエストを`http://localhost:3000`のバックエンドに転送します。
 
-以下のエンドポイントにPOSTリクエストを送信します。
+ターミナルに表示されたローカルURLをブラウザで開いてください。
+
+### APIから不具合調査を実行
+
+開発環境で`API_ACCESS_TOKEN`を設定していない場合、Bearer認証は要求されません。
 
 ```bash
 curl -X POST http://localhost:3000/bugs/investigate \
   -H "Content-Type: application/json" \
-  -d '{
-    "bugReport": "Describe the bug here"
-  }'
+  -d '{"bugReport":"Describe the bug here"}'
 ```
+
+`API_ACCESS_TOKEN`を設定している場合はBearer Tokenを指定します。
+
+```bash
+curl -X POST http://localhost:3000/bugs/investigate \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"bugReport":"Describe the bug here"}'
+```
+
+エンドポイントは`approvalId`と初期承認ステータスを返します。IDを使って調査結果と検証結果を取得できます。
+
+```bash
+curl http://localhost:3000/approvals/<approval-id> \
+  -H "Authorization: Bearer $API_ACCESS_TOKEN"
+```
+
+### HTTP API
+
+| メソッド | エンドポイント | 説明 |
+|---|---|---|
+| `POST` | `/bugs/investigate` | 調査を開始し、承認レコードを作成 |
+| `GET` | `/approvals/:id` | 承認レコードとワークフロー結果を取得 |
+| `POST` | `/approvals/:id/approve` | 保留中の提案を承認 |
+| `POST` | `/approvals/:id/reject` | 保留中の提案を却下 |
+| `POST` | `/approvals/:id/execute` | 承認済みのJira・Slackワークフローを実行 |
+
+`API_ACCESS_TOKEN`が設定されている場合、すべてのリクエストに`Authorization: Bearer <token>`が必要です。本番環境では`API_ACCESS_TOKEN`が未設定の場合、サーバーは起動時にエラーになります。また、クライアントごとに60秒間で最大60リクエストのレート制限を適用します。
+
+### CLIの実行
+
+```bash
+npx tsx src/cli.ts "Describe the bug here"
+```
+
+CLIは調査結果と検証結果を表示します。未サポートの検証結果がある場合はJira作成をブロックし、問題がなければ人間による確認後に承認済みワークフローを実行します。
+
+---
+
+## RAGユーティリティ
+
+現在のサンプルデータセットには、Fastify Issue #7038、Issue #3266、およびFastifyのValidation and Serialization公式ドキュメントが含まれています。
+
+RAG関連スクリプトでは、インデックス作成、検索、評価の実験を行えます。インデックス作成ユーティリティは、評価用コレクション`fastify_issues_basic_eval`と`fastify_issues_recursive_eval`を作成します。`CHROMA_COLLECTION`に設定されたコレクションの上書きは拒否します。
+
+```bash
+npm run rag:index
+npm run rag:eval
+```
+
+実行前にChromaDBを起動し、OpenAIとChromaDBの環境変数を設定してください。
+
+## テスト・Lint・ビルド
+
+```bash
+npm test
+npm run lint
+npx tsc --noEmit
+npm run build
+```
+
+本番ビルドは`dist/`にコンパイル済みファイルを出力します。ビルドスクリプトはコンパイル前に`dist/`を削除します。
+
+フロントエンドのスクリプトは別ディレクトリで実行します。
+
+```bash
+cd frontend
+npm run lint
+npm run build
+```
+
+## Docker
+
+リポジトリのルートでバックエンドイメージをビルドします。
+
+```bash
+docker build -t ai-engineering-copilot .
+```
+
+必要な環境変数を指定し、ChromaDBおよびAWSサービスに接続できる状態でコンテナを起動します。
+
+```bash
+docker run --rm -p 3000:3000 \
+  -e NODE_ENV=production \
+  -e PORT=3000 \
+  -e API_ACCESS_TOKEN="$API_ACCESS_TOKEN" \
+  -e OPENAI_API_KEY="$OPENAI_API_KEY" \
+  -e GITHUB_TOKEN="$GITHUB_TOKEN" \
+  -e GITHUB_REPO="${GITHUB_REPO:-fastify/fastify}" \
+  -e CHROMA_HOST="$CHROMA_HOST" \
+  -e CHROMA_PORT="${CHROMA_PORT:-8000}" \
+  -e CHROMA_COLLECTION="${CHROMA_COLLECTION:-fastify_issues_basic}" \
+  -e APPROVALS_TABLE_NAME="$APPROVALS_TABLE_NAME" \
+  -e AWS_REGION="${AWS_REGION:-ap-southeast-2}" \
+  ai-engineering-copilot
+```
+
+JiraとSlackを利用する場合は、それぞれの環境変数も渡してください。コンテナは非rootユーザー`node`で動作します。AWS認証情報は適切なAWS認証方式で提供し、タスクロールまたはインスタンスロールに承認テーブルへのアクセス権限を付与してください。
+
+Dockerイメージにはバックエンドサービスが含まれます。Reactフロントエンドは別途開発・ビルドします。
 
 ---
 
 ## エンジニアリングの重点領域
 
-このプロジェクトでは、実践的なAI Engineeringと本番環境を意識した開発に重点を置いています。
-
-- モジュール化されたバックエンドアーキテクチャ
-- LLM Tool Callingとオーケストレーション
-- RAGと検索評価
-- 外部API連携
-- 入力バリデーションとエラーハンドリング
-- 構造化ログとObservability
-- セキュリティと認証情報の管理
-- コスト管理とリソース制御
-- Human-in-the-Loopワークフロー
-- Dockerを利用したデプロイ
-
----
+- モジュール化されたバックエンドアーキテクチャとワークフロー制御
+- LLM Tool CallingとMCPによるツール連携
+- RAGのチャンク分割、Embedding、検索、評価
+- 証拠に基づくJiraチケット案の生成と検証
+- Human-in-the-Loop承認と実行状態管理
+- 外部API連携とエラーハンドリング
+- Bearer Token認証とレート制限
+- 構造化ログと運用状況の可視化
+- コンテナセキュリティとデプロイ準備
 
 ## プロジェクトの進捗
 
-本プロジェクトは現在も開発中です。
+本プロジェクトは現在も開発中です。バックエンドの不具合調査・承認ワークフロー、GitHub/Jira/Slack連携、MCPツール、RAGユーティリティとサンプルデータ、React承認ダッシュボード、自動テスト、Lint、Dockerfileを実装しています。
 
-不具合調査の基本ワークフロー、GitHub連携、Jiraチケットの提案と検証、RAG評価実験、MCP連携、Docker対応のHTTPサービスを実装しています。
-
-今後はセキュリティ、コスト管理、モニタリング、本番環境へのデプロイを中心に改善を進める予定です。
+AWS本番インフラの構築およびデプロイは、完了済みの実績としては記載していません。本番モードでは承認データの保存にDynamoDBを使用する設計であり、対応するテーブルと実行環境の設定が必要です。

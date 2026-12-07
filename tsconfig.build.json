@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*-test.ts",
+    "src/**/__tests__/**",
+    "src/rag/evaluation.ts",
+    "src/rag/recursive-chunking.ts"
+  ]
+}

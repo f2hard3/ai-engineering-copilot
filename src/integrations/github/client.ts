@@ -567,9 +567,9 @@ export async function searchGitHubPullRequests(
           html_url: z.url(),
           state: z.string(),
           body: z.string().nullable(),
+          draft: z.boolean().optional(),
           pull_request: z.object({
-            draft: z.boolean(),
-            merged_at: z.string().nullable(),
+            merged_at: z.string().nullable().optional(),
           }),
         }),
       ),
@@ -596,8 +596,8 @@ export async function searchGitHubPullRequests(
         url: item.html_url,
         state: item.state,
         body: item.body ?? "",
-        draft: item.pull_request.draft,
-        mergedAt: item.pull_request.merged_at,
+        draft: item.draft ?? false,
+        mergedAt: item.pull_request.merged_at ?? null,
       })),
     };
 

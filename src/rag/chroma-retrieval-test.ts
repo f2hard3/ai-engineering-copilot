@@ -2,7 +2,12 @@ import { retrieveFromChroma } from "./chroma-retrieval.js";
 
 const query = "Why does the request handler receive an empty payload?";
 
-const results = await retrieveFromChroma(query, 3);
+const results = await retrieveFromChroma(
+  query,
+  3,
+  0,
+  "fastify_issues_basic",
+);
 
 console.log("\n=== Chroma Retrieval Test ===");
 console.log(`Query: ${query}`);
