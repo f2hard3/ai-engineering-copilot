@@ -18,6 +18,11 @@ Engineering teams investigating production or framework bugs spend significant t
 3. Orchestrates parallel OpenAI Responses API tool calls with bounded budgets, deduplication, and `AbortSignal` cancellation to produce a source-grounded root cause analysis and a minimal `fastify.inject()` regression test.
 4. Drafts and validates a Jira ticket proposal, holding external Jira creation and Slack notifications behind an explicit human approval gate (or disabling them completely in Public Demo mode).
 
+## Documentation
+
+- [Architecture & AWS Production Topology](docs/architecture.md)
+- [FDE & AI Engineer Interview Guide](docs/fde-interview-guide.md)
+
 ## Features
 
 - **AI-powered bug investigation** — Uses OpenAI models to analyze bug reports and produce structured investigation results.
@@ -501,6 +506,13 @@ AI Engineering Copilotは、GitHubとベクトルデータベースから関連�
 Tool Calling、RAG、評価、Model Context Protocol（MCP）、承認ワークフロー、APIセキュリティ、構造化ログ、コンテナ化など、実践的なAI Engineeringのパターンを扱います。
 
 ---
+
+## プロジェクト概要（FDE・本番検証サマリー）
+
+- **プロジェクトの目的**: 不具合報告の一次調査（Issue・PR・実ソースコードの確認、原因仮説の整理、再現テストおよびJiraチケット案の作成）を自動化し、人間の承認ゲートを保ったまま開発者のトリアージ工数を削減します。
+- **主要技術と設計**: TypeScript / Node.js 26、OpenAI Responses API（`gpt-4.1-mini`）、ChromaDB RAG、GitHub MCP（`parallel_tool_calls: true` + `Promise.allSettled`）、`MAX_SEARCH_CALLS = 3` / `MAX_FOLLOW_UP_TURNS = 4` の予算制御、`AbortSignal` によるタイムアウトキャンセル、DynamoDB（承認管理・Demo利用制限）、Docker Compose / Nginx HTTPS（EC2 `t4g.micro` ARM64）。
+- **本番検証結果（コミット `c06a9d0`・`ap-southeast-2`）**: `POST /demo/investigate` 1回実行で HTTP `200`・全体 `31.19s`（Investigation `24.32s`）、RAG `3`件・GitHub `4`件（`lib/handle-request.js` 実ソース取得含む）および実行可能な `fastify.inject()` テストコード生成を確認しました（推定 OpenAI API コスト約 `$0.010`、Jira/Slack 外部実行なし、`OOMKilled=false` / 再起動 `0`回）。
+- **FDE観点の技術的価値**: 顧客要件（安全な公開Demoと承認付き本番連携の両立）をAPI境界・DynamoDB原子的制限・並列MCPオーケストレーション・低コストARM64運用へ落とし込み、実測データで遅延・コスト・安全性を検証しています。
 
 ## 主な機能
 
