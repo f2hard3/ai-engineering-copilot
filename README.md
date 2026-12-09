@@ -329,6 +329,40 @@ Provide Jira and Slack variables as well if those integrations are to be used. T
 
 The Docker image contains the backend service; the React frontend is developed and built separately.
 
+### Docker Compose & HTTPS Bootstrap (EC2)
+
+Build the frontend bundle before starting the Compose stack (`frontend/dist` is mounted into `reverse-proxy`):
+
+```bash
+npm --prefix frontend ci && npm --prefix frontend run build
+```
+
+Key Compose environment variables in `docker-compose.yml`:
+- `USAGE_TABLE_NAME`: DynamoDB table for public demo atomic rate limiting (required in production).
+- `PUBLIC_DEMO_MODE`: Set to `true` to enable unauthenticated `/demo/config` and `/demo/investigate`. Note that `.env.example` keeps `PUBLIC_DEMO_MODE=false` as a safe default, which overrides `docker-compose.yml`'s fallback `true` when `.env` is present—set `PUBLIC_DEMO_MODE=true` explicitly in EC2 `.env` when enabling the public demo.
+- `ACME_WEBROOT_DIR`: Host directory for ACME `http-01` challenges, defaulting to `/opt/copilot/acme-webroot` (mounted to `/var/www/certbot:ro` in `reverse-proxy`).
+- `TLS_CERTS_DIR`: Host directory for `fullchain.pem` and `privkey.pem`, defaulting to `/opt/copilot/certs` (mounted to `/etc/nginx/certs:ro` in `reverse-proxy`).
+- `TLS_CERT_IP`: **Required when TLS certificates exist** — set to the EC2 instance's Elastic IP; `nginx/05-select-tls-mode.sh` verifies that it matches the certificate's SAN (`IP Address:<ELASTIC_IP>`).
+
+Activation sequence on EC2:
+1. **HTTP bootstrap**: Run `docker compose up -d` before issuing certificates. `05-select-tls-mode.sh` detects no certificates and starts Nginx with `http-bootstrap.conf` on port `80` (`/.well-known/acme-challenge/`).
+2. **Certificate issuance**: Ensure your installed `acme.sh` version supports `--certificate-profile` (ACME certificate profiles). Test with Let's Encrypt staging first (`--staging`), then issue the `shortlived` IP certificate against production (`--server letsencrypt`). Note that `--days 3` sets the **renewal threshold** (how early `acme.sh` renews), not the certificate's 160-hour validity lifetime:
+   ```bash
+   acme.sh --issue --staging --certificate-profile shortlived --days 3 \
+     -d <ELASTIC_IP> --webroot /opt/copilot/acme-webroot
+
+   acme.sh --issue --server letsencrypt --certificate-profile shortlived --days 3 \
+     -d <ELASTIC_IP> --webroot /opt/copilot/acme-webroot
+   ```
+3. **Install certificate to Nginx paths**: Use `--install-cert` so `acme.sh` places the files in `/opt/copilot/certs/` and configures the renewal hook:
+   ```bash
+   acme.sh --install-cert -d <ELASTIC_IP> \
+     --fullchain-file /opt/copilot/certs/fullchain.pem \
+     --key-file /opt/copilot/certs/privkey.pem \
+     --reloadcmd "docker compose -f /opt/copilot/docker-compose.yml restart reverse-proxy"
+   ```
+4. **HTTPS activation & automatic renewal**: Run `docker compose restart reverse-proxy`. `05-select-tls-mode.sh` verifies `notBefore`, `notAfter`, public key match, `TLS_CERT_IP` SAN match, and `nginx -t`, then switches to `https.conf`. On subsequent automatic renewals (`--days 3`), `acme.sh` updates `/opt/copilot/certs/fullchain.pem` and `/opt/copilot/certs/privkey.pem` and runs `--reloadcmd` to restart or reload `reverse-proxy` so the renewed certificate takes effect.
+
 ---
 
 ## Engineering Focus
