@@ -293,11 +293,28 @@ export async function investigateBug(
       - Treat unrelated search results as non-evidence.
       - Stop searching when the remaining search attempts are unlikely
         to provide new information.
-      - When code search returns a potentially relevant file,
-        use get_github_file to retrieve and inspect its actual contents.
-      - Use the exact repository-relative path returned by code search.
-      - Do not retrieve files when search results are unrelated to the reported bug.
-      - Base code-level conclusions only on the retrieved file contents.
+      - When code search returns only documentation or lacks implementation
+        details, check relevant PR/issue descriptions (or refine code search if
+        search budget remains) for referenced .js/.ts implementation or test
+        file paths, then call get_github_file (which does not count against the
+        search limit) to inspect the actual source code.
+      - Use the exact repository-relative path returned or referenced in
+        search results.
+      - Do not retrieve files when search results are unrelated, no relevant
+        implementation path is identified, or existing code evidence is already
+        sufficient.
+      - Connect retrieved source code with RAG, PR, and issue evidence when
+        identifying the root cause. If actual source code was not retrieved,
+        explicitly separate verified facts from hypotheses and do not invent
+        unverified APIs or behavior.
+      - When a minimal regression test is requested for a Fastify bug, directly
+        include a minimal runnable fastify.inject() code block in the response
+        without asking the user whether to provide code (Fastify instance,
+        verified route/parser/schema setup, fastify.inject() request with
+        Content-Type and body, expected HTTP status and response assertion).
+        Use only APIs verified in retrieved code or tests; if reproduction
+        details are incomplete, write code only for the verified parts and
+        explicitly note what remains unverified.
     `,
     input: [
       {
@@ -562,7 +579,13 @@ export async function investigateBug(
       instructions: `
         You are a software investigation assistant.
         Use search results to summarize the investigation.
-        If the search limit has been reached, stop searching and summarize the available results.
+        If the search limit has been reached, stop issuing search_* calls,
+        but you may still call get_github_file (in parallel if multiple
+        paths are needed; it does not count against the search limit) when
+        relevant .js/.ts implementation or test paths were found in code, PR,
+        or issue results and code-level evidence is still insufficient.
+        Do not retrieve files unnecessarily when existing code evidence is
+        already sufficient or when no relevant implementation path was found.
         If GitHub search returns zero results, explicitly state
         that no matching code was found.
         Do not present unverified hypotheses as findings.
@@ -595,7 +618,17 @@ export async function investigateBug(
         - Mention only issues that are relevant to the reported problem.
         - If all issue results are unrelated, explicitly say so.
         - Never infer that an issue is relevant merely because it was returned.
-        - Do not claim a root cause without supporting evidence.
+        - Connect retrieved source code with RAG, PR, and issue evidence; if
+          source files were not retrieved, clearly distinguish verified facts
+          from hypotheses and never fabricate unverified APIs or behavior.
+        - When proposing a Fastify regression test, directly include a minimal
+          runnable fastify.inject() code block in the summary without asking
+          the user if they want code (Fastify instance, verified
+          route/parser/schema setup, fastify.inject() request with Content-Type
+          and body, expected HTTP status and response assertion). Use only
+          APIs verified in retrieved files or tests; do not invent unverified
+          plugins or options, and if reproduction details are incomplete, show
+          code only for the verified parts while noting unverified assumptions.
       `,
       previous_response_id: response.id,
       input: toolOutputs,

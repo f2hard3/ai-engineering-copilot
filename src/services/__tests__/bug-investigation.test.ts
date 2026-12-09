@@ -377,3 +377,278 @@ test("investigateBug throws when MAX_FOLLOW_UP_TURNS=4 final tool-less summary r
   assert.equal(openAiBodies.length, 6);
   assert.equal(openAiBodies[5]?.tool_choice, "none");
 });
+
+test("investigateBug allows parallel get_github_file follow-ups after MAX_SEARCH_CALLS=3 and includes conditional file-retrieval guidance", async () => {
+  const openAiBodies: OpenAI.Responses.ResponseCreateParamsNonStreaming[] = [];
+  const fetchedPaths: string[] = [];
+
+  const result = await investigateBug(
+    "Unexpected content-type response bug; propose minimal regression test.",
+    {
+      deps: {
+        callMcpTool: async (name, args) => {
+          if (name === "search_knowledge_base") {
+            return { results: [] };
+          }
+          if (name === "search_github_code") {
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              query: String(args.query),
+              totalCount: 1,
+              incompleteResults: false,
+              results: [
+                {
+                  file: "lib/handle-request.js",
+                  url: "https://github.com/fastify/fastify/blob/main/lib/handle-request.js",
+                  repository: "fastify/fastify",
+                  snippets: ["handleRequest"],
+                },
+              ],
+            };
+          }
+          if (name === "search_github_issues") {
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              query: String(args.query),
+              totalCount: 0,
+              incompleteResults: false,
+              issues: [],
+            };
+          }
+          if (name === "search_github_pull_requests") {
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              query: String(args.query),
+              totalCount: 0,
+              incompleteResults: false,
+              pullRequests: [],
+            };
+          }
+          if (name === "get_github_file") {
+            const filePath = String(args.path);
+            fetchedPaths.push(filePath);
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              path: filePath,
+              url: `https://github.com/fastify/fastify/blob/main/${filePath}`,
+              content: "function handleRequest() {}",
+            };
+          }
+          throw new Error(`Unexpected tool: ${name}`);
+        },
+        createResponse: async (body) => {
+          openAiBodies.push(body);
+          if (openAiBodies.length === 1) {
+            return makeResponse("resp_1", [
+              makeFunctionCall("s1", "search_github_code", { query: "content-type" }),
+              makeFunctionCall("s2", "search_github_issues", { query: "content-type" }),
+              makeFunctionCall("s3", "search_github_pull_requests", { query: "content-type" }),
+            ]);
+          }
+          if (openAiBodies.length === 2) {
+            return makeResponse("resp_2", [
+              makeFunctionCall("f1", "get_github_file", { path: "lib/handle-request.js" }),
+              makeFunctionCall("f2", "get_github_file", { path: "lib/request.js" }),
+            ]);
+          }
+          return makeResponse("resp_3", [], "Concrete root cause and regression test summary.");
+        },
+      },
+    },
+  );
+
+  assert.equal(openAiBodies.length, 3);
+  assert.deepEqual(fetchedPaths.sort(), [
+    "lib/handle-request.js",
+    "lib/request.js",
+  ]);
+  assert.equal(result.searchEvidence.length, 5);
+  assert.match(openAiBodies[0]?.instructions ?? "", /get_github_file/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /get_github_file/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /regression test/);
+});
+
+test("investigateBug supports PR-referenced source file retrieval when code search returns docs only and includes fastify.inject guidance", async () => {
+  const openAiBodies: OpenAI.Responses.ResponseCreateParamsNonStreaming[] = [];
+  const fetchedPaths: string[] = [];
+
+  const result = await investigateBug(
+    "Fastify unexpected content-type response; propose minimal regression test.",
+    {
+      deps: {
+        callMcpTool: async (name, args) => {
+          if (name === "search_knowledge_base") {
+            return { results: [] };
+          }
+          if (name === "search_github_code") {
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              query: String(args.query),
+              totalCount: 1,
+              incompleteResults: false,
+              results: [
+                {
+                  file: "docs/Reference/Request.md",
+                  url: "https://github.com/fastify/fastify/blob/main/docs/Reference/Request.md",
+                  repository: "fastify/fastify",
+                  snippets: ["Request content-type docs"],
+                },
+              ],
+            };
+          }
+          if (name === "search_github_issues") {
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              query: String(args.query),
+              totalCount: 0,
+              incompleteResults: false,
+              issues: [],
+            };
+          }
+          if (name === "search_github_pull_requests") {
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              query: String(args.query),
+              totalCount: 1,
+              incompleteResults: false,
+              pullRequests: [
+                {
+                  number: 6957,
+                  title: "fix: return 415 on unmatched content-type",
+                  url: "https://github.com/fastify/fastify/pull/6957",
+                  state: "open",
+                  body: "Updates lib/validation.js and test/content-type.test.js",
+                  draft: false,
+                  mergedAt: null,
+                },
+              ],
+            };
+          }
+          if (name === "get_github_file") {
+            const filePath = String(args.path);
+            fetchedPaths.push(filePath);
+            return {
+              success: true,
+              repository: "fastify/fastify",
+              path: filePath,
+              url: `https://github.com/fastify/fastify/blob/main/${filePath}`,
+              content: "// verified implementation",
+            };
+          }
+          throw new Error(`Unexpected tool: ${name}`);
+        },
+        createResponse: async (body) => {
+          openAiBodies.push(body);
+          if (openAiBodies.length === 1) {
+            return makeResponse("resp_1", [
+              makeFunctionCall("c1", "search_github_code", { query: "content-type" }),
+              makeFunctionCall("i1", "search_github_issues", { query: "content-type" }),
+              makeFunctionCall("p1", "search_github_pull_requests", { query: "content-type" }),
+            ]);
+          }
+          if (openAiBodies.length === 2) {
+            return makeResponse("resp_2", [
+              makeFunctionCall("f1", "get_github_file", { path: "lib/validation.js" }),
+            ]);
+          }
+          return makeResponse("resp_3", [], "Grounded root cause with fastify.inject regression test.");
+        },
+      },
+    },
+  );
+
+  assert.deepEqual(fetchedPaths, ["lib/validation.js"]);
+  assert.equal(result.searchEvidence.length, 4);
+  assert.match(openAiBodies[0]?.instructions ?? "", /fastify\.inject/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /fastify\.inject/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /never fabricate unverified APIs/i);
+});
+
+test("investigateBug does not force get_github_file when no relevant implementation path is found", async () => {
+  let getFileCount = 0;
+
+  const result = await investigateBug("Unrelated query with no matching code.", {
+    deps: {
+      callMcpTool: async (name, args) => {
+        if (name === "search_knowledge_base") {
+          return { results: [] };
+        }
+        if (name === "get_github_file") {
+          getFileCount += 1;
+        }
+        return {
+          success: true,
+          repository: "fastify/fastify",
+          query: String(args.query),
+          totalCount: 0,
+          incompleteResults: false,
+          results: [],
+        };
+      },
+      createResponse: async (body) => {
+        if (!body.previous_response_id) {
+          return makeResponse("resp_1", [
+            makeFunctionCall("c1", "search_github_code", { query: "nonexistent" }),
+          ]);
+        }
+        return makeResponse(
+          "resp_2",
+          [],
+          "No matching implementation files were found; root cause remains unverified.",
+        );
+      },
+    },
+  });
+
+  assert.equal(getFileCount, 0);
+  assert.equal(result.searchEvidence.length, 1);
+});
+
+test("investigateBug instructions require direct fastify.inject() code block output without asking and forbid inventing unverified APIs", async () => {
+  const openAiBodies: OpenAI.Responses.ResponseCreateParamsNonStreaming[] = [];
+
+  await investigateBug(
+    "Fastify bug with unexpected content-type; propose minimal regression test.",
+    {
+      deps: {
+        callMcpTool: async (name) => {
+          if (name === "search_knowledge_base") {
+            return { results: [] };
+          }
+          return {
+            success: true,
+            repository: "fastify/fastify",
+            path: "lib/handle-request.js",
+            url: "https://github.com/fastify/fastify/blob/main/lib/handle-request.js",
+            content: "function handleRequest() {}",
+          };
+        },
+        createResponse: async (body) => {
+          openAiBodies.push(body);
+          if (openAiBodies.length === 1) {
+            return makeResponse("resp_1", [
+              makeFunctionCall("f1", "get_github_file", {
+                path: "lib/handle-request.js",
+              }),
+            ]);
+          }
+          return makeResponse("resp_2", [], "Summary with fastify.inject() code block.");
+        },
+      },
+    },
+  );
+
+  assert.equal(openAiBodies.length, 2);
+  assert.match(openAiBodies[0]?.instructions ?? "", /fastify\.inject\(\) code block/);
+  assert.match(openAiBodies[0]?.instructions ?? "", /without asking/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /fastify\.inject\(\) code block/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /without asking/);
+  assert.match(openAiBodies[1]?.instructions ?? "", /do not invent unverified/i);
+});
