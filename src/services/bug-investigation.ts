@@ -38,6 +38,62 @@ export type InvestigationResult = {
 };
 
 const MAX_SEARCH_CALLS = 3;
+const MAX_FOLLOW_UP_TURNS = 4;
+
+const SUPPORTED_TOOLS = new Set<InvestigationEvidence["tool"]>([
+  "search_github_code",
+  "search_github_issues",
+  "search_github_pull_requests",
+  "get_github_file",
+]);
+
+function isSupportedTool(name: string): name is InvestigationEvidence["tool"] {
+  return SUPPORTED_TOOLS.has(name as InvestigationEvidence["tool"]);
+}
+
+function isSearchToolName(name: InvestigationEvidence["tool"]): boolean {
+  return (
+    name === "search_github_code" ||
+    name === "search_github_issues" ||
+    name === "search_github_pull_requests"
+  );
+}
+
+function buildToolDedupeKey(name: string, rawArguments: string): string {
+  try {
+    const parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+    const sortedEntries = Object.keys(parsed)
+      .sort()
+      .map((key) => [key, parsed[key]]);
+    return `${name}:${JSON.stringify(Object.fromEntries(sortedEntries))}`;
+  } catch {
+    return `${name}:${rawArguments.trim()}`;
+  }
+}
+
+function parseToolResult(name: InvestigationEvidence["tool"], result: unknown) {
+  switch (name) {
+    case "search_github_code":
+      return GitHubCodeToolResultSchema.safeParse(result);
+    case "search_github_issues":
+      return GitHubIssuesToolResultSchema.safeParse(result);
+    case "search_github_pull_requests":
+      return GitHubPullRequestsToolResultSchema.safeParse(result);
+    case "get_github_file":
+      return GitHubFileToolResultSchema.safeParse(result);
+  }
+}
+
+export type InvestigateBugOptions = {
+  signal?: AbortSignal;
+  deps?: {
+    createResponse?: (
+      body: OpenAI.Responses.ResponseCreateParamsNonStreaming,
+      options?: { signal?: AbortSignal },
+    ) => Promise<OpenAI.Responses.Response>;
+    callMcpTool?: typeof callMcpTool;
+  };
+};
 
 const searchTool: OpenAI.Responses.Tool = {
   type: "function",
@@ -120,20 +176,31 @@ const getGitHubFileTool: OpenAI.Responses.Tool = {
 async function executeTool(
   name: string,
   rawArguments: string,
+  runMcpTool: typeof callMcpTool = callMcpTool,
 ): Promise<unknown> {
   const args = JSON.parse(rawArguments) as Record<string, unknown>;
 
-  return callMcpTool(name, args);
+  return runMcpTool(name, args);
 }
 
 export async function investigateBug(
   bugReport: string,
-  options?: { signal?: AbortSignal },
+  options?: InvestigateBugOptions,
 ): Promise<InvestigationResult> {
   const signal = options?.signal;
+  const createResponse =
+    options?.deps?.createResponse ??
+    ((
+      body: OpenAI.Responses.ResponseCreateParamsNonStreaming,
+      reqOptions?: { signal?: AbortSignal },
+    ) => openai.responses.create(body, reqOptions));
+  const runMcpTool = options?.deps?.callMcpTool ?? callMcpTool;
+
   throwIfAborted(signal);
 
   let searchCalls = 0;
+  let followUpTurns = 0;
+  const seenToolCalls = new Set<string>();
   const searchEvidence: InvestigationResult["searchEvidence"] = [];
 
   const openaiStartedAt = Date.now();
@@ -143,7 +210,7 @@ export async function investigateBug(
   const ragStartedAt = Date.now();
 
   try {
-    const ragResult = await callMcpTool("search_knowledge_base", {
+    const ragResult = await runMcpTool("search_knowledge_base", {
       query: bugReport,
       limit: 3,
       minScore: 0.4,
@@ -177,7 +244,7 @@ export async function investigateBug(
 
   throwIfAborted(signal);
 
-  let response = await openai.responses.create({
+  let response = await createResponse({
     model,
     max_output_tokens: 1200,
     instructions: `
@@ -274,7 +341,7 @@ export async function investigateBug(
       getGitHubFileTool,
     ],
     tool_choice: "auto",
-    parallel_tool_calls: false,
+    parallel_tool_calls: true,
   }, toOpenAiRequestOptions(signal));
 
   logInfo("OpenAI investigation call completed", {
@@ -290,6 +357,10 @@ export async function investigateBug(
     );
 
     if (functionCalls.length === 0) {
+      if (!response.output_text || !response.output_text.trim()) {
+        throw new Error("Investigation completed with an empty summary.");
+      }
+
       return {
         summary: response.output_text,
         searchEvidence,
@@ -297,81 +368,164 @@ export async function investigateBug(
       };
     }
 
-    const toolOutputs: OpenAI.Responses.ResponseInputItem.FunctionCallOutput[] =
-      [];
-    
-    for (const call of functionCalls) {
+    if (followUpTurns >= MAX_FOLLOW_UP_TURNS) {
+      logInfo("Investigation follow-up turn limit reached; requesting final summary", {
+        followUpTurns,
+        pendingToolCalls: functionCalls.length,
+      });
       throwIfAborted(signal);
 
-      if (
-        call.name !== "search_github_code" &&
-        call.name !== "search_github_issues" &&
-        call.name !== "search_github_pull_requests" &&
-        call.name !== "get_github_file"
-      ) {
-        toolOutputs.push({
+      const limitOutputs: OpenAI.Responses.ResponseInputItem.FunctionCallOutput[] =
+        functionCalls.map((call) => ({
           type: "function_call_output",
           call_id: call.call_id,
           output: JSON.stringify({
             success: false,
-            error: `Unsupported search tool: ${call.name}`,
+            error: "Follow-up turn limit reached.",
           }),
-        });
+        }));
 
+      const finalResponse = await createResponse(
+        {
+          model,
+          max_output_tokens: 1200,
+          instructions:
+            "Follow-up tool limit reached. Summarize the investigation using only the evidence already gathered, clearly stating any unverified hypotheses or remaining gaps.",
+          previous_response_id: response.id,
+          input: limitOutputs,
+          tool_choice: "none",
+        },
+        toOpenAiRequestOptions(signal),
+      );
+
+      if (!finalResponse.output_text || !finalResponse.output_text.trim()) {
+        throw new Error(
+          "Investigation reached follow-up limit without a complete summary.",
+        );
+      }
+
+      return {
+        summary: finalResponse.output_text,
+        searchEvidence,
+        ragEvidence,
+      };
+    }
+
+    throwIfAborted(signal);
+
+    type PlannedToolCall =
+      | {
+          kind: "immediate";
+          callId: string;
+          output: Record<string, unknown>;
+        }
+      | {
+          kind: "execute";
+          call: OpenAI.Responses.ResponseFunctionToolCall;
+          toolName: InvestigationEvidence["tool"];
+          promise: Promise<unknown>;
+        };
+
+    const plannedCalls: PlannedToolCall[] = [];
+
+    for (const call of functionCalls) {
+      if (!isSupportedTool(call.name)) {
+        plannedCalls.push({
+          kind: "immediate",
+          callId: call.call_id,
+          output: {
+            success: false,
+            error: `Unsupported search tool: ${call.name}`,
+          },
+        });
         continue;
       }
 
-      let result: unknown;
+      const dedupeKey = buildToolDedupeKey(call.name, call.arguments);
+      if (seenToolCalls.has(dedupeKey)) {
+        plannedCalls.push({
+          kind: "immediate",
+          callId: call.call_id,
+          output: {
+            success: false,
+            error: "Duplicate tool call skipped.",
+          },
+        });
+        continue;
+      }
 
-      const isSearchTool =
-        call.name === "search_github_code" ||
-        call.name === "search_github_issues" ||
-        call.name === "search_github_pull_requests";
-
+      const isSearchTool = isSearchToolName(call.name);
       if (isSearchTool && searchCalls >= MAX_SEARCH_CALLS) {
+        plannedCalls.push({
+          kind: "immediate",
+          callId: call.call_id,
+          output: {
+            success: false,
+            error: "Maximum GitHub search limit reached.",
+          },
+        });
+        continue;
+      }
+
+      seenToolCalls.add(dedupeKey);
+      if (isSearchTool) {
+        searchCalls += 1;
+      }
+
+      plannedCalls.push({
+        kind: "execute",
+        call,
+        toolName: call.name,
+        promise: executeTool(call.name, call.arguments, runMcpTool),
+      });
+    }
+
+    const executableCalls = plannedCalls.filter(
+      (item): item is Extract<PlannedToolCall, { kind: "execute" }> =>
+        item.kind === "execute",
+    );
+
+    const settledResults = await Promise.allSettled(
+      executableCalls.map((item) => item.promise),
+    );
+
+    const toolOutputs: OpenAI.Responses.ResponseInputItem.FunctionCallOutput[] =
+      [];
+
+    for (const item of plannedCalls) {
+      if (item.kind === "immediate") {
+        toolOutputs.push({
+          type: "function_call_output",
+          call_id: item.callId,
+          output: JSON.stringify(item.output),
+        });
+      }
+    }
+
+    for (let index = 0; index < executableCalls.length; index += 1) {
+      const { call, toolName } = executableCalls[index]!;
+      const settled = settledResults[index]!;
+
+      let result: unknown;
+      if (settled.status === "fulfilled") {
+        result = settled.value;
+      } else {
+        logError("GitHub tool execution failed", settled.reason, {
+          toolName,
+        });
         result = {
           success: false,
-          error: "Maximum GitHub search limit reached.",
+          error:
+            settled.reason instanceof Error
+              ? settled.reason.message
+              : "Unexpected tool error.",
         };
-      } else {
-        if (isSearchTool) {
-          searchCalls += 1;
-        }      
-
-        try {
-          result = await executeTool(call.name, call.arguments);
-        } catch (error) {
-          logError("GitHub tool execution failed", error, {
-            toolName: call.name,
-          });
-
-          result = {
-            success: false,
-            error:
-              error instanceof Error
-                ? error.message
-                : "Unexpected tool error.",
-          };
-        }
       }
 
-      const validation =
-        call.name === "search_github_code"
-          ? GitHubCodeToolResultSchema.safeParse(result)
-          : call.name === "search_github_issues"
-            ? GitHubIssuesToolResultSchema.safeParse(result)
-            : call.name == "search_github_pull_requests"
-              ? GitHubPullRequestsToolResultSchema.safeParse(result)
-              : call.name === "get_github_file"
-                ? GitHubFileToolResultSchema.safeParse(result)
-                : null;
-
-      if (validation === null) {
-        throw new Error(`Unsupported tool: ${call.name}`);
-      }
+      const validation = parseToolResult(toolName, result);
 
       if (!validation.success) {
-        console.error(`Invalid result returned by ${call.name}`);
+        console.error(`Invalid result returned by ${toolName}`);
 
         toolOutputs.push({
           type: "function_call_output",
@@ -386,7 +540,7 @@ export async function investigateBug(
       }
 
       searchEvidence.push({
-        tool: call.name,
+        tool: toolName,
         arguments: call.arguments,
         result: validation.data,
       });
@@ -400,8 +554,9 @@ export async function investigateBug(
 
     const followUpStartedAt = Date.now();
     throwIfAborted(signal);
+    followUpTurns += 1;
 
-    response = await openai.responses.create({
+    response = await createResponse({
       model,
       max_output_tokens: 1200,
       instructions: `
@@ -451,7 +606,7 @@ export async function investigateBug(
         getGitHubFileTool,
       ],
       tool_choice: "auto",
-      parallel_tool_calls: false,
+      parallel_tool_calls: true,
     }, toOpenAiRequestOptions(signal));
 
     logInfo("OpenAI follow-up call completed", {
