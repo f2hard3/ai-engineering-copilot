@@ -8,6 +8,16 @@ The project demonstrates practical AI engineering patterns such as LLM tool call
 
 ---
 
+## Project Overview
+
+Engineering teams investigating production or framework bugs spend significant time cross-referencing issue trackers, searching repository source files, reading historical pull requests, and drafting reproducible test cases before a ticket is ready for triage.
+
+**AI Engineering Copilot** automates the evidence-gathering and triage preparation loop without sacrificing human control:
+1. Accepts a bug report via HTTP API, Public Demo UI, or CLI.
+2. Retrieves internal knowledge from **ChromaDB** (RAG) and live repository context from **GitHub MCP** (`search_github_code`, `search_github_issues`, `search_github_pull_requests`, `get_github_file`).
+3. Orchestrates parallel OpenAI Responses API tool calls with bounded budgets, deduplication, and `AbortSignal` cancellation to produce a source-grounded root cause analysis and a minimal `fastify.inject()` regression test.
+4. Drafts and validates a Jira ticket proposal, holding external Jira creation and Slack notifications behind an explicit human approval gate (or disabling them completely in Public Demo mode).
+
 ## Features
 
 - **AI-powered bug investigation** — Uses OpenAI models to analyze bug reports and produce structured investigation results.
@@ -67,21 +77,43 @@ The HTTP endpoint creates an approval record and returns its ID. The dashboard t
 
 The backend separates HTTP routing, workflow orchestration, external integrations, and persistence:
 
-- `app` and `routes` expose the HTTP API.
-- `services` coordinate investigation, validation, approval, and execution.
+- `app` (`create-server.ts`, `server.ts`) and `routes` (`bug.ts`, `approval.ts`, `demo.ts`) expose the HTTP API, burst rate limiting, Bearer auth, and Public Demo controls.
+- `services` coordinate investigation (`bug-investigation.ts`), workflow orchestration (`bug-workflow.ts`), Jira proposal & validation (`jira-ticket.ts`), approval state transitions (`approval-service.ts`, `approval-store.ts`), and atomic demo usage quotas (`demo-usage-store.ts`).
 - `integrations` contain GitHub, Jira, and Slack clients.
-- `mcp` hosts the MCP server and client-side connection logic.
+- `mcp` hosts the MCP server (`server.ts`) and client-side stdio transport (`client.ts`).
 - `rag` contains chunking, embedding, retrieval, sample data, and evaluation utilities.
-- `frontend` contains the React approval dashboard.
+- `frontend` contains the React approval and public demo dashboard.
 
-Approval persistence depends on the runtime environment:
+### Component Responsibilities & Data Flow
+
+| Component | Why It Exists | Data Flow |
+|---|---|---|
+| **GitHub MCP** | Decouples repository search & file reads from the HTTP server via Model Context Protocol (`stdio`) | Executes `search_github_code`, `search_github_issues`, `search_github_pull_requests`, and `get_github_file` |
+| **ChromaDB RAG** | Provides semantic retrieval over indexed issue discussions and framework docs | Embeds bug report query via OpenAI and retrieves top chunks (`fastify_issues_basic`, 13 docs) |
+| **OpenAI Responses API** | Drives tool-using investigation (`gpt-4.1-mini`) and structured Jira proposal generation | Initial turn + follow-up turns (`previous_response_id`) with `parallel_tool_calls: true` |
+| **Parallel Tool Execution** | Eliminates sequential round-trip latency across independent GitHub searches | Validates budgets/dedupe synchronously, executes MCP calls via `Promise.allSettled`, maps outputs by `call_id` |
+| **Follow-up Investigation** | Lets the model inspect actual `.js`/`.ts` files (`get_github_file`) when snippets are insufficient | Bounded by `MAX_FOLLOW_UP_TURNS = 4` with a `tool_choice: "none"` final summary fallback |
+| **Jira Proposal & Validation** | Produces structured `JiraTicketSchema` drafts and guards against unsupported claims | Full path runs LLM `validateJiraTicket`; Public Demo uses deterministic `validateJiraTicketLocally` (`needs_review`) |
+| **Approval Workflow** | Prevents unreviewed AI actions from mutating external Jira/Slack systems | Persists `pending` -> `approved`/`rejected` -> Jira/Slack execution states in DynamoDB |
+| **Demo Mode** | Safely exposes live AI investigation to visitors without risking external writes or runaway API bills | Enforces IP + global daily quotas in DynamoDB (`copilot-demo-usage`), concurrency cap, 45s `AbortController` timeout, and disables Jira/Slack |
+| **AWS Production Architecture** | Runs low-cost, TLS-terminated production on a single ARM64 node | Nginx (`reverse-proxy`, 80/443 HTTPS via Let's Encrypt IP cert) -> `backend:3000` (`proxy-net`) -> `chromadb:8000` (`backend-data-net`, internal) + DynamoDB |
+
+Approval and demo usage persistence depend on the runtime environment:
 
 | Environment | Store | Behavior |
 |---|---|---|
-| Development | In-memory store | Approval records are lost when the server process restarts |
-| Production | Amazon DynamoDB | Approval records are persisted in the configured table |
+| Development | In-memory store | Approval and demo usage records are lost when the server process restarts |
+| Production | Amazon DynamoDB | Persists `copilot-approvals` (`status-createdAt-index` GSI) and atomic `copilot-demo-usage` counters |
 
-The production DynamoDB table uses `approvalId` as its key. The pending-approval query also expects a `status-createdAt-index` global secondary index with `status` as the partition key and `createdAt` as the sort key.
+## Technical Highlights
+
+- **Parallel MCP Tool Execution**: Sets `parallel_tool_calls: true` and executes independent GitHub MCP calls concurrently via `Promise.allSettled`, reducing Investigation round-trips without losing partial results if one tool fails.
+- **Search Budget & Follow-up Turn Cap**: Enforces `MAX_SEARCH_CALLS = 3` synchronously before parallel dispatch and `MAX_FOLLOW_UP_TURNS = 4` to guarantee termination (`tool_choice: "none"` final summary, throwing if empty).
+- **Tool Call Deduplication & `call_id` Preservation**: Normalizes tool arguments (`buildToolDedupeKey`) to skip duplicate calls without wasting search budget, and preserves exact `call_id` mapping for every `function_call_output`.
+- **Partial Failure Handling**: Individual MCP tool failures or schema mismatches are returned as structured `{ success: false, error }` tool outputs so sibling tool results remain intact.
+- **`AbortSignal` Timeout Cancellation**: Demo requests attach an `AbortController` (`45s` timeout) propagated through `runBugWorkflow` -> `investigateBug` / `proposeJiraTicket` -> OpenAI SDK `{ signal }`, keeping concurrency slots held until the underlying promise settles to prevent `unhandledRejection` and concurrency drift.
+- **Source-Grounded Investigation & `fastify.inject()` Tests**: Guides follow-up turns to retrieve `.js`/`.ts` implementation files (`get_github_file`, excluded from `MAX_SEARCH_CALLS`), separate verified code facts from hypotheses, and emit runnable `fastify.inject()` regression test code blocks without fabricating unverified APIs.
+- **Approval-Gated External Execution**: Separates read-only investigation (`POST /demo/investigate` with `validationMode: "local"`, Jira/Slack disabled) from authenticated `/bugs/investigate` and `/approvals/:id/execute` (`canCreateJiraTicket` blocks `unsupported` findings).
 
 ## Tech Stack
 
@@ -109,18 +141,29 @@ The production DynamoDB table uses `approvalId` as its key. The pending-approval
 │   └── src/
 │       ├── App.tsx
 │       ├── api.ts
-│       └── types.ts
+│       ├── types.ts
+│       └── ...
+├── nginx/
+│   ├── 05-select-tls-mode.sh
+│   ├── Dockerfile
+│   ├── http-bootstrap.conf
+│   └── https.conf
 ├── src/
 │   ├── app/
+│   │   ├── __tests__/
+│   │   ├── create-server.ts
 │   │   └── server.ts
 │   ├── integrations/
 │   │   ├── github/
 │   │   ├── jira/
 │   │   └── slack/
 │   ├── lib/
+│   │   ├── abort.ts
+│   │   ├── client-ip.ts
 │   │   ├── logger.ts
 │   │   └── openai.ts
 │   ├── mcp/
+│   │   ├── __tests__/
 │   │   ├── agent.ts
 │   │   ├── client.ts
 │   │   └── server.ts
@@ -132,16 +175,20 @@ The production DynamoDB table uses `approvalId` as its key. The pending-approval
 │   │   └── ...
 │   ├── routes/
 │   │   ├── approval.ts
-│   │   └── bug.ts
+│   │   ├── bug.ts
+│   │   └── demo.ts
 │   └── services/
+│       ├── __tests__/
 │       ├── approval-service.ts
 │       ├── approval-store.ts
 │       ├── bug-investigation.ts
 │       ├── bug-workflow.ts
+│       ├── demo-usage-store.ts
 │       ├── jira-ticket.ts
 │       ├── slack-message.ts
 │       └── ticket-approval.ts
 ├── .env.example
+├── docker-compose.yml
 ├── Dockerfile
 ├── package.json
 └── README.md
@@ -192,8 +239,17 @@ Configure the values in `.env`. Do not commit this file or expose its credential
 | `API_ACCESS_TOKEN` | Bearer token for HTTP API access | Optional in development; required in production |
 | `NODE_ENV` | Runtime environment | `development` |
 | `PORT` | HTTP server port | `3000` |
-| `AWS_REGION` | AWS region used by DynamoDB | `ap-northeast-1` in code; set explicitly for deployment |
+| `AWS_REGION` | AWS region used by DynamoDB | `ap-northeast-1` in code; set explicitly for deployment (e.g. `ap-southeast-2`) |
 | `APPROVALS_TABLE_NAME` | DynamoDB table for approval records | Required in production |
+| `USAGE_TABLE_NAME` | DynamoDB table for public demo usage limits | Required in production |
+| `USAGE_IP_HASH_SALT` | Salt for hashing client IPs in demo usage store | Recommended in production |
+| `PUBLIC_DEMO_MODE` | Enables unauthenticated `/demo/config` and `/demo/investigate` | `false` in `.env.example`; `true` in demo deployment |
+| `PUBLIC_DEMO_DAILY_LIMIT` | Global daily public demo request cap | `25` |
+| `PUBLIC_DEMO_IP_LIMIT` | Per-visitor daily public demo request cap | `5` |
+| `PUBLIC_DEMO_MAX_CONCURRENCY` | Max concurrent public demo investigations | `2` |
+| `DEMO_INVESTIGATION_TIMEOUT_MS` | Server-side abort timeout for demo investigations | `45000` |
+| `TRUST_PROXY` | Trust `X-Real-IP` / `X-Forwarded-For` from allowlisted proxies | `false` (`true` behind Nginx) |
+| `TRUSTED_PROXY_IPS` | Comma-separated proxy IP allowlist when `TRUST_PROXY=true` | Required in production when `TRUST_PROXY=true` |
 
 The application loads `.env` through `dotenv` in its OpenAI/MCP modules. In production, provide environment variables through the deployment environment rather than relying on a local `.env` file.
 
@@ -249,6 +305,8 @@ curl http://localhost:3000/approvals/<approval-id> \
 
 | Method | Endpoint | Description |
 |---|---|---|
+| `GET` | `/demo/config` | Returns public demo availability and disabled external integration flags (`PUBLIC_DEMO_MODE=true`) |
+| `POST` | `/demo/investigate` | Runs rate-limited public demo investigation with `validationMode: "local"` (`PUBLIC_DEMO_MODE=true`) |
 | `POST` | `/bugs/investigate` | Starts an investigation and creates an approval record |
 | `GET` | `/approvals/:id` | Retrieves an approval record and workflow results |
 | `POST` | `/approvals/:id/approve` | Approves a pending proposal |
@@ -365,6 +423,57 @@ Activation sequence on EC2:
 
 ---
 
+## Production Verification (`c06a9d0`)
+
+### Deployed Infrastructure (Verified)
+
+- **Commit**: `c06a9d0c055076c169f0cda1628f091e6bf5f6a4`
+- **AWS Region / Instance**: `ap-southeast-2`, EC2 `t4g.micro` (`arm64`)
+- **Stack**: Docker Compose (`backend` + `chromadb` + `reverse-proxy` Nginx)
+- **TLS / HTTPS**: Enabled via Let's Encrypt `shortlived` IP certificate (`acme.sh` + `crond` auto-renewal hook)
+- **Vector Store**: ChromaDB `1.4.1` with 5 collections; `fastify_issues_basic` contains 13 indexed documents
+
+### Production E2E Run (`POST /demo/investigate`, 1 Verified Run)
+
+| Metric | Verified Result | Notes |
+|---|---|---|
+| HTTP Status | `200 OK` | `publicDemoMode: true`, `jiraExecutionEnabled: false`, `slackNotificationEnabled: false` |
+| Total End-to-End Time | `31.19s` | Within `45s` `DEMO_INVESTIGATION_TIMEOUT_MS` budget |
+| Investigation Time | `24.32s` | `3` OpenAI calls (`15,658` input / `1,031` output tokens) |
+| GitHub Evidence | `4` items | `search_github_code`, `search_github_issues`, `search_github_pull_requests`, `get_github_file("lib/handle-request.js")` |
+| RAG Evidence | `3` items | `fastify-3266-chunk-1`, `fastify-7038-chunk-1`, `fastify-3266-chunk-2` |
+| Regression Test Output | Runnable `fastify.inject()` code block | Generated directly without follow-up prompts |
+| Estimated OpenAI Cost | `~$0.010` *(estimated)* | Calculated from observed tokens using `gpt-4.1-mini` pricing (`$0.40`/1M in, `$1.60`/1M out) + Proposal call |
+| External Actions & Stability | `0` Jira/Slack calls; `0` restarts | `OOMKilled=false`, `RestartCount=0` |
+
+---
+
+## 5-Minute FDE / Technical Demo Scenario
+
+1. **Frame the Problem (0:30)**: Explain how engineers lose time correlating bug reports, issue history, and source code before writing a reproducible test and Jira ticket.
+2. **Submit a Bug Investigation (0:30)**: Send a Fastify `Content-Type` bug report via the Public Demo UI or `POST /demo/investigate` (`GET /demo/config` confirms Jira/Slack execution is disabled).
+3. **Inspect RAG Evidence (0:30)**: Show the 3 ChromaDB chunks (`#3266`, `#7038`) surfaced from internal framework knowledge.
+4. **Inspect Parallel GitHub Search (0:30)**: Highlight how Turn 1 executes `search_github_code`, `search_github_issues`, and `search_github_pull_requests` concurrently under `MAX_SEARCH_CALLS = 3`.
+5. **Inspect Source-File Grounding (0:40)**: Show Turn 2 calling `get_github_file("lib/handle-request.js")` (outside the search budget) to inspect the actual request-parsing code.
+6. **Review Root Cause & Uncertainty Separation (0:40)**: Walk through how verified facts (`FST_ERR_ROUTE_MISSING_CONTENT_TYPE`, `FST_ERR_CTP_INVALID_MEDIA_TYPE`) are separated from unverified hypotheses.
+7. **Review Runnable Regression Test (0:40)**: Show the generated `fastify.inject()` code block (`POST /test`, `text/plain` payload, expected `415`).
+8. **Explain Jira Proposal & Approval Gate (0:40)**: Contrast Demo's `validateJiraTicketLocally` (`needs_review`, no external writes) with `/bugs/investigate` + DynamoDB `copilot-approvals` + `canCreateJiraTicket` blocking `unsupported` claims before Jira/Slack execution.
+9. **Show AWS Production & Cost/Latency Engineering (0:30)**: Summarize the `t4g.micro` ARM64 Docker Compose topology, `backend-data-net` isolation, Nginx HTTPS, and `~$0.010` per-run cost.
+
+---
+
+## FDE Engineering Competencies
+
+| Competency | Problem -> Design Decision -> Implementation -> Verification |
+|---|---|
+| **Translating Customer Needs into Architecture** | Needed live public demo without external write risk or runaway bills -> Separated `PUBLIC_DEMO_MODE` from authenticated approval routes -> Implemented `src/routes/demo.ts` and `DynamoDemoUsageStore` -> Verified `/demo/config` (`200`) and `/approvals/__healthcheck__` (`401`) in production |
+| **External System & API Integration** | Needed unified access to GitHub, ChromaDB, Jira, and Slack -> Encapsulated tools behind MCP (`src/mcp/server.ts`) and typed integration clients -> Validated tool outputs with Zod schemas -> Verified 66 unit tests and live GitHub/ChromaDB calls |
+| **Reliable Tool Orchestration** | Sequential `parallel_tool_calls: false` caused 6 OpenAI turns (`33.10s`) and exceeded 45s demo timeout -> Enabled `parallel_tool_calls: true`, synchronous `MAX_SEARCH_CALLS = 3` + dedupe, `Promise.allSettled`, and `MAX_FOLLOW_UP_TURNS = 4` -> Reduced production Investigation to `24.32s` (`3` calls) |
+| **Cost, Latency & Timeout Safety** | 45s `Promise.race` timeouts leaked background OpenAI work and concurrency slots -> Added `AbortController` propagation (`src/lib/abort.ts`) and workflow-settled slot release + local validation for Demo -> Verified `0` `unhandledRejection`s and `31.19s` E2E |
+| **Low-Cost AWS Production Operations** | Needed HTTPS, vector DB, and backend on a single `t4g.micro` (1GB RAM) -> Built ARM64 multi-stage image (`240MB`), set container `mem_limit`s + swap, isolated `chromadb` on `internal: true` bridge, and automated Let's Encrypt IP cert renewal -> Verified `75.27MiB` backend RAM, `RestartCount=0`, `OOMKilled=false` |
+
+---
+
 ## Engineering Focus
 
 - Modular backend architecture and workflow orchestration
@@ -379,9 +488,7 @@ Activation sequence on EC2:
 
 ## Project Status
 
-This is an active engineering project. The repository includes the backend investigation and approval workflow, GitHub/Jira/Slack integrations, MCP tools, RAG utilities and sample data, a React approval dashboard, automated tests, linting, and a Dockerfile.
-
-AWS production infrastructure and deployment are not documented as completed deployments. Production mode is designed to use DynamoDB for approval persistence and requires the corresponding table and runtime configuration.
+Production deployment of commit `c06a9d0` is live and verified on AWS (`ap-southeast-2`, EC2 `t4g.micro` ARM64) with HTTPS, Docker Compose, ChromaDB (`1.4.1`), DynamoDB persistence (`copilot-approvals`, `copilot-demo-usage`), and `66` passing unit tests.
 
 ---
 
@@ -496,18 +603,29 @@ HTTPエンドポイントは調査を開始して承認レコードを作成し�
 │   └── src/
 │       ├── App.tsx
 │       ├── api.ts
-│       └── types.ts
+│       ├── types.ts
+│       └── ...
+├── nginx/
+│   ├── 05-select-tls-mode.sh
+│   ├── Dockerfile
+│   ├── http-bootstrap.conf
+│   └── https.conf
 ├── src/
 │   ├── app/
+│   │   ├── __tests__/
+│   │   ├── create-server.ts
 │   │   └── server.ts
 │   ├── integrations/
 │   │   ├── github/
 │   │   ├── jira/
 │   │   └── slack/
 │   ├── lib/
+│   │   ├── abort.ts
+│   │   ├── client-ip.ts
 │   │   ├── logger.ts
 │   │   └── openai.ts
 │   ├── mcp/
+│   │   ├── __tests__/
 │   │   ├── agent.ts
 │   │   ├── client.ts
 │   │   └── server.ts
@@ -519,16 +637,20 @@ HTTPエンドポイントは調査を開始して承認レコードを作成し�
 │   │   └── ...
 │   ├── routes/
 │   │   ├── approval.ts
-│   │   └── bug.ts
+│   │   ├── bug.ts
+│   │   └── demo.ts
 │   └── services/
+│       ├── __tests__/
 │       ├── approval-service.ts
 │       ├── approval-store.ts
 │       ├── bug-investigation.ts
 │       ├── bug-workflow.ts
+│       ├── demo-usage-store.ts
 │       ├── jira-ticket.ts
 │       ├── slack-message.ts
 │       └── ticket-approval.ts
 ├── .env.example
+├── docker-compose.yml
 ├── Dockerfile
 ├── package.json
 └── README.md
@@ -732,6 +854,4 @@ Dockerイメージにはバックエンドサービスが含まれます。React
 
 ## プロジェクトの進捗
 
-本プロジェクトは現在も開発中です。バックエンドの不具合調査・承認ワークフロー、GitHub/Jira/Slack連携、MCPツール、RAGユーティリティとサンプルデータ、React承認ダッシュボード、自動テスト、Lint、Dockerfileを実装しています。
-
-AWS本番インフラの構築およびデプロイは、完了済みの実績としては記載していません。本番モードでは承認データの保存にDynamoDBを使用する設計であり、対応するテーブルと実行環境の設定が必要です。
+本プロジェクトはコミット `c06a9d0` 時点で AWS（`ap-southeast-2`、EC2 `t4g.micro` ARM64）の本番環境にデプロイ・検証済みです。Docker Compose（Backend / ChromaDB `1.4.1` / Nginx HTTPS）、DynamoDB 永続化（`copilot-approvals`、`copilot-demo-usage`）、66件のユニットテスト、および本番 E2E テスト（`POST /demo/investigate`、`31.19s`、HTTP `200`）の動作を確認しています。
