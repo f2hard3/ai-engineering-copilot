@@ -15,6 +15,44 @@ import {
 import type { ApprovalRecord, DemoConfigResponse } from "./types";
 import "./App.css";
 
+type SummarySegment =
+  | { type: "text"; content: string }
+  | { type: "code"; language: string; content: string };
+
+function parseSummarySegments(summary: string): SummarySegment[] {
+  const segments: SummarySegment[] = [];
+  const fenceRegex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = fenceRegex.exec(summary)) !== null) {
+    if (match.index > lastIndex) {
+      const text = summary.slice(lastIndex, match.index).trim();
+      if (text) {
+        segments.push({ type: "text", content: text });
+      }
+    }
+
+    segments.push({
+      type: "code",
+      language: match[1] || "",
+      content: match[2].replace(/\r?\n$/, ""),
+    });
+    lastIndex = fenceRegex.lastIndex;
+  }
+
+  if (lastIndex < summary.length) {
+    const remaining = summary.slice(lastIndex).trim();
+    if (remaining) {
+      segments.push({ type: "text", content: remaining });
+    }
+  }
+
+  return segments.length > 0
+    ? segments
+    : [{ type: "text", content: summary }];
+}
+
 function App() {
   const [bugReport, setBugReport] = useState("");
   const [approval, setApproval] = useState<ApprovalRecord | null>(null);
@@ -248,7 +286,27 @@ function App() {
                 {approval.status}
               </span>
             </div>
-            <p>{approval.workflow.investigation.summary}</p>
+            <div className="summary-content">
+              {parseSummarySegments(approval.workflow.investigation.summary).map(
+                (segment, index) =>
+                  segment.type === "code" ? (
+                    <div className="summary-code-block" key={`code-${index}`}>
+                      {segment.language && (
+                        <div className="summary-code-lang">
+                          {segment.language}
+                        </div>
+                      )}
+                      <pre>
+                        <code>{segment.content}</code>
+                      </pre>
+                    </div>
+                  ) : (
+                    <p className="summary-text" key={`text-${index}`}>
+                      {segment.content}
+                    </p>
+                  ),
+              )}
+            </div>
             <p className="muted">
               Approval ID: {approval.approvalId}
             </p>

@@ -175,6 +175,43 @@ pre {
   overflow-wrap: anywhere;
 }
 
+.summary-content {
+  display: grid;
+  gap: 14px;
+}
+
+.summary-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  color: #1e293b;
+}
+
+.summary-code-block {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.summary-code-lang {
+  padding: 6px 14px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.summary-code-block pre {
+  margin: 0;
+  border-radius: 0;
+  white-space: pre;
+  overflow-x: auto;
+}
+
 .execution-status {
   display: grid;
   gap: 12px;
