@@ -4,6 +4,10 @@ chroma-data/
 
 .env*
 !.env.example
+certs/
+acme-webroot/
+*.pem
+*.key
 
 # Local-only assistant instructions
 CLAUDE.md
