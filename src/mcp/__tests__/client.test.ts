@@ -76,4 +76,16 @@ test("buildMcpServerEnv passes GitHub, ChromaDB, and OpenAI vars while excluding
   assert.equal("API_ACCESS_TOKEN" in childEnv, false);
   assert.equal("JIRA_API_TOKEN" in childEnv, false);
   assert.equal("SLACK_BOT_TOKEN" in childEnv, false);
+  assert.equal("NODE_OPTIONS" in childEnv, false);
+});
+
+test("buildMcpServerEnv forwards NODE_OPTIONS when configured", () => {
+  const childEnv = buildMcpServerEnv({
+    PATH: "/usr/local/bin:/usr/bin",
+    HOME: "/home/node",
+    NODE_ENV: "production",
+    NODE_OPTIONS: "--max-old-space-size=128",
+  });
+
+  assert.equal(childEnv.NODE_OPTIONS, "--max-old-space-size=128");
 });

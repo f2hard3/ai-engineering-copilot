@@ -4,6 +4,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 let clientPromise: Promise<Client> | undefined;
 
 const OPTIONAL_MCP_ENV_KEYS = [
+  "NODE_OPTIONS",
   "OPENAI_API_KEY",
   "GITHUB_TOKEN",
   "GITHUB_REPO",
