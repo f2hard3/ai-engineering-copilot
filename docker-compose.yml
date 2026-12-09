@@ -1,0 +1,109 @@
+services:
+  reverse-proxy:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    image: copilot-nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    mem_limit: 48m
+    memswap_limit: 96m
+    depends_on:
+      - backend
+    environment:
+      TLS_CERT_IP: ${TLS_CERT_IP:-}
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./nginx/http-bootstrap.conf:/etc/nginx/templates-custom/http-bootstrap.conf:ro
+      - ./nginx/https.conf:/etc/nginx/templates-custom/https.conf:ro
+      - ./nginx/05-select-tls-mode.sh:/docker-entrypoint.d/05-select-tls-mode.sh:ro
+      - ${ACME_WEBROOT_DIR:-/opt/copilot/acme-webroot}:/var/www/certbot:ro
+      - ${TLS_CERTS_DIR:-/opt/copilot/certs}:/etc/nginx/certs:ro
+    networks:
+      proxy-net:
+        ipv4_address: 172.28.0.10
+
+  backend:
+    image: ${BACKEND_IMAGE:-ai-engineering-copilot:latest}
+    restart: unless-stopped
+    expose:
+      - "3000"
+    mem_limit: 320m
+    memswap_limit: 640m
+    depends_on:
+      chromadb:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      AWS_REGION: ${AWS_REGION:-ap-southeast-2}
+      PUBLIC_DEMO_MODE: ${PUBLIC_DEMO_MODE:-true}
+      PUBLIC_DEMO_DAILY_LIMIT: ${PUBLIC_DEMO_DAILY_LIMIT:-25}
+      PUBLIC_DEMO_IP_LIMIT: ${PUBLIC_DEMO_IP_LIMIT:-5}
+      PUBLIC_DEMO_MAX_CONCURRENCY: ${PUBLIC_DEMO_MAX_CONCURRENCY:-2}
+      DEMO_INVESTIGATION_TIMEOUT_MS: ${DEMO_INVESTIGATION_TIMEOUT_MS:-45000}
+      TRUST_PROXY: "true"
+      TRUSTED_PROXY_IPS: "172.28.0.10"
+      MCP_SERVER_COMMAND: node
+      MCP_SERVER_ARGS: '["dist/mcp/server.js"]'
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
+      CHROMA_COLLECTION: ${CHROMA_COLLECTION:-fastify_issues_basic}
+      NODE_OPTIONS: "--max-old-space-size=128"
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:?API_ACCESS_TOKEN is required}
+      USAGE_TABLE_NAME: ${USAGE_TABLE_NAME:?USAGE_TABLE_NAME is required}
+      APPROVALS_TABLE_NAME: ${APPROVALS_TABLE_NAME:?APPROVALS_TABLE_NAME is required}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?OPENAI_API_KEY is required}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-fastify/fastify}
+      USAGE_IP_HASH_SALT: ${USAGE_IP_HASH_SALT:-}
+      JIRA_BASE_URL: ${JIRA_BASE_URL:-}
+      JIRA_EMAIL: ${JIRA_EMAIL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+      JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_CHANNEL_ID: ${SLACK_CHANNEL_ID:-}
+    networks:
+      - proxy-net
+      - backend-data-net
+
+  chromadb:
+    image: chromadb/chroma:1.4.1
+    restart: unless-stopped
+    expose:
+      - "8000"
+    mem_limit: 400m
+    memswap_limit: 800m
+    volumes:
+      - ./chroma-data:/data
+    environment:
+      ANONYMIZED_TELEMETRY: "False"
+      IS_PERSISTENT: "TRUE"
+      PERSIST_DIRECTORY: "/data"
+    networks:
+      - backend-data-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n' >&3 && IFS= read -r status <&3 && [[ \"$$status\" == *\" 200 \"* ]]",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  proxy-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  backend-data-net:
+    driver: bridge
+    internal: true
