@@ -2,6 +2,8 @@
 import type {
   ApprovalRecord,
   CreateApprovalResponse,
+  DemoConfigResponse,
+  DemoInvestigationResponse,
 } from "./types";
 
 const ACCESS_TOKEN_KEY = "api_access_token";
@@ -87,4 +89,53 @@ export function executeApproval(
   return request<ApprovalRecord>(`/approvals/${approvalId}/execute`, {
     method: "POST",
   });
+}
+
+export async function getDemoConfig(): Promise<DemoConfigResponse> {
+  try {
+    const response = await fetch("/demo/config");
+    if (!response.ok) {
+      return {
+        publicDemoMode: false,
+        jiraExecutionEnabled: false,
+        slackNotificationEnabled: false,
+      };
+    }
+
+    return (await response.json()) as DemoConfigResponse;
+  } catch {
+    return {
+      publicDemoMode: false,
+      jiraExecutionEnabled: false,
+      slackNotificationEnabled: false,
+    };
+  }
+}
+
+export async function investigateBugDemo(
+  bugReport: string,
+): Promise<DemoInvestigationResponse> {
+  const response = await fetch("/demo/investigate", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ bugReport }),
+  });
+
+  const data: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const message =
+      typeof data === "object" &&
+      data !== null &&
+      "error" in data &&
+      typeof data.error === "string"
+        ? data.error
+        : `Request failed: ${response.status}`;
+
+    throw new Error(message);
+  }
+
+  return data as DemoInvestigationResponse;
 }

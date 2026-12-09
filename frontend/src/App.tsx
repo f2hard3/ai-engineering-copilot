@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   approveApproval,
   clearApiAccessToken,
@@ -7,10 +7,12 @@ import {
   executeApproval,
   getApiAccessToken,
   getApproval,
+  getDemoConfig,
+  investigateBugDemo,
   rejectApproval,
   setApiAccessToken,
 } from "./api";
-import type { ApprovalRecord } from "./types";
+import type { ApprovalRecord, DemoConfigResponse } from "./types";
 import "./App.css";
 
 function App() {
@@ -22,6 +24,15 @@ function App() {
   const [hasToken, setHasToken] = useState(
     () => Boolean(getApiAccessToken()),
   );
+  const [demoConfig, setDemoConfig] = useState<DemoConfigResponse | null>(null);
+  const [showAdminAuth, setShowAdminAuth] = useState(false);
+
+  useEffect(() => {
+    void getDemoConfig().then(setDemoConfig);
+  }, []);
+
+  const isPublicDemoSession = Boolean(demoConfig?.publicDemoMode && !hasToken);
+  const canInvestigate = hasToken || isPublicDemoSession;
 
   const hasUnsupportedFinding =
     approval?.workflow.validation.findings.some(
@@ -36,9 +47,11 @@ function App() {
     setApiAccessToken(token);
     setHasToken(true);
     setTokenInput("");
+    setShowAdminAuth(false);
+    setApproval(null);
     setError("");
   }
-  
+
   function handleDisconnect() {
     clearApiAccessToken();
     setHasToken(false);
@@ -54,9 +67,23 @@ function App() {
     setApproval(null);
 
     try {
-      const created = await createBugApproval(bugReport.trim());
-      const record = await getApproval(created.approvalId);
-      setApproval(record);
+      if (isPublicDemoSession) {
+        const workflow = await investigateBugDemo(bugReport.trim());
+        const now = new Date().toISOString();
+        setApproval({
+          approvalId: "demo-preview",
+          status: "pending",
+          workflow,
+          jiraStatus: "not_started",
+          slackStatus: "not_sent",
+          createdAt: now,
+          updatedAt: now,
+        });
+      } else {
+        const created = await createBugApproval(bugReport.trim());
+        const record = await getApproval(created.approvalId);
+        setApproval(record);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Investigation failed",
@@ -70,6 +97,19 @@ function App() {
     action: "approve" | "reject" | "execute",
   ) {
     if (!approval) return;
+
+    if (isPublicDemoSession) {
+      if (action === "execute") {
+        return;
+      }
+
+      setApproval({
+        ...approval,
+        status: action === "approve" ? "approved" : "rejected",
+        updatedAt: new Date().toISOString(),
+      });
+      return;
+    }
 
     setLoading(true);
     setError("");
@@ -132,6 +172,21 @@ function App() {
               Disconnect
             </button>
           </>
+        ) : isPublicDemoSession && !showAdminAuth ? (
+          <>
+            <p className="muted">
+              Public demo mode is active. No access token is required to run
+              bug investigations. Real Jira creation and Slack notifications are
+              disabled.
+            </p>
+            <button
+              className="secondary-button"
+              onClick={() => setShowAdminAuth(true)}
+              disabled={loading}
+            >
+              Admin Sign-In
+            </button>
+          </>
         ) : (
           <>
             <input
@@ -148,6 +203,15 @@ function App() {
             >
               Save Token
             </button>
+            {isPublicDemoSession && (
+              <button
+                className="secondary-button"
+                onClick={() => setShowAdminAuth(false)}
+                disabled={loading}
+              >
+                Use Public Demo
+              </button>
+            )}
           </>
         )}
       </section>
@@ -163,7 +227,7 @@ function App() {
         />
         <button
           onClick={handleInvestigate}
-          disabled={loading || !hasToken || !bugReport.trim()}
+          disabled={loading || !canInvestigate || !bugReport.trim()}
         >
           {loading ? "Processing..." : "Investigate Bug"}
         </button>
@@ -286,11 +350,18 @@ function App() {
               </div>
             )}
 
+            {isPublicDemoSession && (
+              <div className="warning-banner">
+                Public demo mode: approval is simulated locally; real Jira
+                creation and Slack notifications are disabled.
+              </div>
+            )}
+
             <div className="action-row">
               <button
                 onClick={() => handleAction("approve")}
                 disabled={
-                  !hasToken ||
+                  !canInvestigate ||
                   loading ||
                   approval.status !== "pending" ||
                   hasUnsupportedFinding
@@ -301,14 +372,21 @@ function App() {
               <button
                 className="secondary-button"
                 onClick={() => handleAction("reject")}
-                disabled={!hasToken || loading || approval.status !== "pending"}
+                disabled={
+                  !canInvestigate || loading || approval.status !== "pending"
+                }
               >
                 Reject
               </button>
               <button
                 className="execute-button"
                 onClick={() => handleAction("execute")}
-                disabled={!hasToken || loading || approval.status !== "approved"}
+                disabled={
+                  isPublicDemoSession ||
+                  !hasToken ||
+                  loading ||
+                  approval.status !== "approved"
+                }
               >
                 Execute Jira & Slack
               </button>

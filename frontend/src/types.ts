@@ -76,3 +76,13 @@ export type CreateApprovalResponse = {
   approvalId: string;
   status: ApprovalStatus;
 };
+
+export type DemoConfigResponse = {
+  publicDemoMode: boolean;
+  jiraExecutionEnabled: boolean;
+  slackNotificationEnabled: boolean;
+};
+
+export type DemoInvestigationResponse = ApprovalWorkflow & {
+  demo: true;
+};
