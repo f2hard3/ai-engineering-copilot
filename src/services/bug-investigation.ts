@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 
 import { openai, model } from "../lib/openai.js";
+import { throwIfAborted, toOpenAiRequestOptions } from "../lib/abort.js";
 import { logInfo } from "../lib/logger.js";
 import { logError } from "../lib/logger.js";
 import {
@@ -127,7 +128,11 @@ async function executeTool(
 
 export async function investigateBug(
   bugReport: string,
+  options?: { signal?: AbortSignal },
 ): Promise<InvestigationResult> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
+
   let searchCalls = 0;
   const searchEvidence: InvestigationResult["searchEvidence"] = [];
 
@@ -160,6 +165,7 @@ export async function investigateBug(
       durationMs: Date.now() - ragStartedAt,
     });
   } catch (error) {
+    throwIfAborted(signal);
     logError(
       "RAG retrieval failed; continuing without RAG evidence",
       error,
@@ -168,6 +174,8 @@ export async function investigateBug(
       },
     );
   }
+
+  throwIfAborted(signal);
 
   let response = await openai.responses.create({
     model,
@@ -267,7 +275,7 @@ export async function investigateBug(
     ],
     tool_choice: "auto",
     parallel_tool_calls: false,
-  });
+  }, toOpenAiRequestOptions(signal));
 
   logInfo("OpenAI investigation call completed", {
     durationMs: Date.now() - openaiStartedAt,
@@ -293,6 +301,8 @@ export async function investigateBug(
       [];
     
     for (const call of functionCalls) {
+      throwIfAborted(signal);
+
       if (
         call.name !== "search_github_code" &&
         call.name !== "search_github_issues" &&
@@ -389,6 +399,7 @@ export async function investigateBug(
     }
 
     const followUpStartedAt = Date.now();
+    throwIfAborted(signal);
 
     response = await openai.responses.create({
       model,
@@ -441,7 +452,7 @@ export async function investigateBug(
       ],
       tool_choice: "auto",
       parallel_tool_calls: false,
-    });
+    }, toOpenAiRequestOptions(signal));
 
     logInfo("OpenAI follow-up call completed", {
       durationMs: Date.now() - followUpStartedAt,

@@ -2,6 +2,7 @@ import type OpenAI from "openai";
 import { z } from "zod";
 
 import { openai, model } from "../lib/openai.js";
+import { throwIfAborted, toOpenAiRequestOptions } from "../lib/abort.js";
 
 import type { JiraTicketInput } from "../integrations/jira/client.js";
 import type { InvestigationResult } from "./bug-investigation.js";
@@ -97,7 +98,11 @@ const validateTicketTool: OpenAI.Responses.Tool = {
 export async function proposeJiraTicket(
   bugReport: string,
   investigation: string,
+  options?: { signal?: AbortSignal },
 ): Promise<JiraTicketInput> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
+
   const response = await openai.responses.create({
     model,
     max_output_tokens: 800,
@@ -129,7 +134,7 @@ export async function proposeJiraTicket(
       type: "function",
       name: "propose_jira_ticket",
     },
-  });
+  }, toOpenAiRequestOptions(signal));
 
   const functionCall = response.output.find(
     (item) =>
@@ -149,7 +154,11 @@ export async function validateJiraTicket(
   ticket: JiraTicketInput,
   bugReport: string,
   investigation: InvestigationResult,
+  options?: { signal?: AbortSignal },
 ): Promise<TicketValidationResult> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
+
   const response = await openai.responses.create({
     model,
     max_output_tokens: 2000,
@@ -214,7 +223,7 @@ export async function validateJiraTicket(
       type: "function",
       name: "validate_jira_ticket",
     },
-  });
+  }, toOpenAiRequestOptions(signal));
 
   if (response.status !== "completed") {
     throw new Error(
@@ -235,4 +244,55 @@ export async function validateJiraTicket(
   const parsed: unknown = JSON.parse(functionCall.arguments);
 
   return TicketValidationSchema.parse(parsed);
+}
+
+/** Performs deterministic structural validation for Demo mode without semantic LLM fact-checking. */
+export function validateJiraTicketLocally(
+  ticket: JiraTicketInput,
+  investigation: InvestigationResult,
+): TicketValidationResult {
+  const findings: TicketValidationResult["findings"] = [];
+  const parsed = JiraTicketSchema.safeParse({
+    title: typeof ticket?.title === "string" ? ticket.title.trim() : ticket?.title,
+    description:
+      typeof ticket?.description === "string"
+        ? ticket.description.trim()
+        : ticket?.description,
+    priority: ticket?.priority,
+  });
+
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      findings.push({
+        findingType: "claim",
+        claim: `Ticket field "${issue.path.join(".") || "ticket"}" must satisfy schema requirements.`,
+        status: "unsupported",
+        reason: issue.message,
+        evidence: "Deterministic JiraTicketSchema validation",
+      });
+    }
+  }
+
+  const searchCount = investigation.searchEvidence.length;
+  const ragCount = investigation.ragEvidence.length;
+  const evidenceSummary = `searchEvidence=${searchCount}, ragEvidence=${ragCount}`;
+
+  findings.push({
+    findingType: "recommendation",
+    claim:
+      "Demo mode runs deterministic structural validation only; semantic verification against investigation evidence was not performed.",
+    status: "needs_review",
+    reason:
+      searchCount === 0 && ragCount === 0
+        ? "No GitHub search results or RAG chunks were retrieved; treat root-cause statements as unverified hypotheses."
+        : `Collected ${searchCount} GitHub search result(s) and ${ragCount} RAG chunk(s); human review is required before creating a Jira ticket.`,
+    evidence: evidenceSummary,
+  });
+
+  return TicketValidationSchema.parse({
+    findings,
+    summary: parsed.success
+      ? "Local structural validation passed (Demo mode: LLM fact-checking skipped)."
+      : "Local structural validation found schema issues (Demo mode: LLM fact-checking skipped).",
+  });
 }

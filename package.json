@@ -9,7 +9,7 @@
     "clean": "rm -rf dist",
     "build": "npm run clean && tsc -p tsconfig.build.json",
     "start": "node dist/app/server.js",
-    "test": "tsx --test src/services/__tests__/*.test.ts src/mcp/__tests__/*.test.ts",
+    "test": "tsx --test src/services/__tests__/*.test.ts src/mcp/__tests__/*.test.ts src/app/__tests__/*.test.ts",
     "lint": "eslint src --max-warnings 0",
     "rag:index": "tsx src/rag/chroma-index.ts",
     "rag:eval": "tsx src/rag/chroma-eval-test.ts"
