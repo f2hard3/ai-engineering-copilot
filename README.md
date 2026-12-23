@@ -2,9 +2,9 @@
 
 **An AI-powered bug investigation and approval workflow that combines GitHub evidence, RAG-based knowledge retrieval, and human-controlled Jira and Slack execution.**
 
-AI Engineering Copilot helps engineers investigate software bugs by collecting evidence from GitHub and a vector knowledge base, generating an investigation summary and a validated Jira proposal, and presenting the result for human review before external actions are executed.
-
-The project demonstrates practical AI engineering patterns such as LLM tool calling, Retrieval-Augmented Generation (RAG), evaluation, Model Context Protocol (MCP), approval workflows, API security, structured logging, and containerization.
+> **Live Demo:** https://13.210.214.8/
+>
+> Public Demo mode is read-only: Jira ticket creation and Slack notifications are disabled, and atomic daily quotas (`5`/IP, `25`/global), a concurrency cap (`2`), and a `45s` abort timeout are enforced.
 
 ---
 
@@ -21,7 +21,6 @@ Engineering teams investigating production or framework bugs spend significant t
 ## Documentation
 
 - [Architecture & AWS Production Topology](docs/architecture.md)
-- [FDE & AI Engineer Interview Guide](docs/fde-interview-guide.md)
 
 ## Features
 
@@ -428,54 +427,20 @@ Activation sequence on EC2:
 
 ---
 
-## Production Verification (`c06a9d0`)
+## Verification
 
-### Deployed Infrastructure (Verified)
+### Automated Test & Build Coverage
 
-- **Commit**: `c06a9d0c055076c169f0cda1628f091e6bf5f6a4`
-- **AWS Region / Instance**: `ap-southeast-2`, EC2 `t4g.micro` (`arm64`)
-- **Stack**: Docker Compose (`backend` + `chromadb` + `reverse-proxy` Nginx)
-- **TLS / HTTPS**: Enabled via Let's Encrypt `shortlived` IP certificate (`acme.sh` + `crond` auto-renewal hook)
-- **Vector Store**: ChromaDB `1.4.1` with 5 collections; `fastify_issues_basic` contains 13 indexed documents
+- **Backend Unit & API Contract Tests (`npm test`)**: `66` passing tests covering parallel MCP tool execution, `MAX_SEARCH_CALLS = 3` and `MAX_FOLLOW_UP_TURNS = 4` limits, tool-call deduplication, `AbortSignal` timeout cancellation, `DynamoDemoUsageStore` transactions, `ApprovalStore` state transitions, and Bearer auth enforcement.
+- **TypeScript & Lint**: `npm run build`, `npm run lint` (`--max-warnings 0`), and `npm --prefix frontend run build` pass with zero errors.
 
-### Production E2E Run (`POST /demo/investigate`, 1 Verified Run)
+### Production Verification (`c06a9d0`)
 
-| Metric | Verified Result | Notes |
-|---|---|---|
-| HTTP Status | `200 OK` | `publicDemoMode: true`, `jiraExecutionEnabled: false`, `slackNotificationEnabled: false` |
-| Total End-to-End Time | `31.19s` | Within `45s` `DEMO_INVESTIGATION_TIMEOUT_MS` budget |
-| Investigation Time | `24.32s` | `3` OpenAI calls (`15,658` input / `1,031` output tokens) |
-| GitHub Evidence | `4` items | `search_github_code`, `search_github_issues`, `search_github_pull_requests`, `get_github_file("lib/handle-request.js")` |
-| RAG Evidence | `3` items | `fastify-3266-chunk-1`, `fastify-7038-chunk-1`, `fastify-3266-chunk-2` |
-| Regression Test Output | Runnable `fastify.inject()` code block | Generated directly without follow-up prompts |
-| Estimated OpenAI Cost | `~$0.010` *(estimated)* | Calculated from observed tokens using `gpt-4.1-mini` pricing (`$0.40`/1M in, `$1.60`/1M out) + Proposal call |
-| External Actions & Stability | `0` Jira/Slack calls; `0` restarts | `OOMKilled=false`, `RestartCount=0` |
-
----
-
-## 5-Minute FDE / Technical Demo Scenario
-
-1. **Frame the Problem (0:30)**: Explain how engineers lose time correlating bug reports, issue history, and source code before writing a reproducible test and Jira ticket.
-2. **Submit a Bug Investigation (0:30)**: Send a Fastify `Content-Type` bug report via the Public Demo UI or `POST /demo/investigate` (`GET /demo/config` confirms Jira/Slack execution is disabled).
-3. **Inspect RAG Evidence (0:30)**: Show the 3 ChromaDB chunks (`#3266`, `#7038`) surfaced from internal framework knowledge.
-4. **Inspect Parallel GitHub Search (0:30)**: Highlight how Turn 1 executes `search_github_code`, `search_github_issues`, and `search_github_pull_requests` concurrently under `MAX_SEARCH_CALLS = 3`.
-5. **Inspect Source-File Grounding (0:40)**: Show Turn 2 calling `get_github_file("lib/handle-request.js")` (outside the search budget) to inspect the actual request-parsing code.
-6. **Review Root Cause & Uncertainty Separation (0:40)**: Walk through how verified facts (`FST_ERR_ROUTE_MISSING_CONTENT_TYPE`, `FST_ERR_CTP_INVALID_MEDIA_TYPE`) are separated from unverified hypotheses.
-7. **Review Runnable Regression Test (0:40)**: Show the generated `fastify.inject()` code block (`POST /test`, `text/plain` payload, expected `415`).
-8. **Explain Jira Proposal & Approval Gate (0:40)**: Contrast Demo's `validateJiraTicketLocally` (`needs_review`, no external writes) with `/bugs/investigate` + DynamoDB `copilot-approvals` + `canCreateJiraTicket` blocking `unsupported` claims before Jira/Slack execution.
-9. **Show AWS Production & Cost/Latency Engineering (0:30)**: Summarize the `t4g.micro` ARM64 Docker Compose topology, `backend-data-net` isolation, Nginx HTTPS, and `~$0.010` per-run cost.
-
----
-
-## FDE Engineering Competencies
-
-| Competency | Problem -> Design Decision -> Implementation -> Verification |
-|---|---|
-| **Translating Customer Needs into Architecture** | Needed live public demo without external write risk or runaway bills -> Separated `PUBLIC_DEMO_MODE` from authenticated approval routes -> Implemented `src/routes/demo.ts` and `DynamoDemoUsageStore` -> Verified `/demo/config` (`200`) and `/approvals/__healthcheck__` (`401`) in production |
-| **External System & API Integration** | Needed unified access to GitHub, ChromaDB, Jira, and Slack -> Encapsulated tools behind MCP (`src/mcp/server.ts`) and typed integration clients -> Validated tool outputs with Zod schemas -> Verified 66 unit tests and live GitHub/ChromaDB calls |
-| **Reliable Tool Orchestration** | Sequential `parallel_tool_calls: false` caused 6 OpenAI turns (`33.10s`) and exceeded 45s demo timeout -> Enabled `parallel_tool_calls: true`, synchronous `MAX_SEARCH_CALLS = 3` + dedupe, `Promise.allSettled`, and `MAX_FOLLOW_UP_TURNS = 4` -> Reduced production Investigation to `24.32s` (`3` calls) |
-| **Cost, Latency & Timeout Safety** | 45s `Promise.race` timeouts leaked background OpenAI work and concurrency slots -> Added `AbortController` propagation (`src/lib/abort.ts`) and workflow-settled slot release + local validation for Demo -> Verified `0` `unhandledRejection`s and `31.19s` E2E |
-| **Low-Cost AWS Production Operations** | Needed HTTPS, vector DB, and backend on a single `t4g.micro` (1GB RAM) -> Built ARM64 multi-stage image (`240MB`), set container `mem_limit`s + swap, isolated `chromadb` on `internal: true` bridge, and automated Let's Encrypt IP cert renewal -> Verified `75.27MiB` backend RAM, `RestartCount=0`, `OOMKilled=false` |
+- **Deployment Environment**: AWS `ap-southeast-2`, EC2 `t4g.micro` (`arm64`), Docker Compose (`backend` + `chromadb:1.4.1` + `reverse-proxy` Nginx over HTTPS with Let's Encrypt `shortlived` IP cert), ChromaDB `5` collections (`fastify_issues_basic`: `13` documents).
+- **E2E Run (`POST /demo/investigate`, 1 Verified Run)**:
+  - **HTTP Status / Timing**: `200 OK` in `31.19s` total (`24.32s` Investigation, `3` OpenAI calls with `15,658` input / `1,031` output tokens, within `45s` `DEMO_INVESTIGATION_TIMEOUT_MS`).
+  - **Evidence & Output**: Retrieved `3` RAG chunks (`fastify-3266-chunk-1`, `fastify-7038-chunk-1`, `fastify-3266-chunk-2`) and `4` GitHub evidences (`search_github_code`, `search_github_issues`, `search_github_pull_requests`, `get_github_file("lib/handle-request.js")`), and generated a runnable `fastify.inject()` regression test.
+  - **Safety & Cost**: `0` Jira/Slack external calls (`publicDemoMode: true`, `jiraExecutionEnabled: false`, `slackNotificationEnabled: false`), `RestartCount=0`, `OOMKilled=false`, and an estimated OpenAI API cost of `~$0.010` *(estimated from observed tokens using `gpt-4.1-mini` pricing)*.
 
 ---
 
@@ -507,12 +472,12 @@ Tool Calling、RAG、評価、Model Context Protocol（MCP）、承認ワーク�
 
 ---
 
-## プロジェクト概要（FDE・本番検証サマリー）
+## プロジェクト概要（本番検証サマリー）
 
 - **プロジェクトの目的**: 不具合報告の一次調査（Issue・PR・実ソースコードの確認、原因仮説の整理、再現テストおよびJiraチケット案の作成）を自動化し、人間の承認ゲートを保ったまま開発者のトリアージ工数を削減します。
 - **主要技術と設計**: TypeScript / Node.js 26、OpenAI Responses API（`gpt-4.1-mini`）、ChromaDB RAG、GitHub MCP（`parallel_tool_calls: true` + `Promise.allSettled`）、`MAX_SEARCH_CALLS = 3` / `MAX_FOLLOW_UP_TURNS = 4` の予算制御、`AbortSignal` によるタイムアウトキャンセル、DynamoDB（承認管理・Demo利用制限）、Docker Compose / Nginx HTTPS（EC2 `t4g.micro` ARM64）。
 - **本番検証結果（コミット `c06a9d0`・`ap-southeast-2`）**: `POST /demo/investigate` 1回実行で HTTP `200`・全体 `31.19s`（Investigation `24.32s`）、RAG `3`件・GitHub `4`件（`lib/handle-request.js` 実ソース取得含む）および実行可能な `fastify.inject()` テストコード生成を確認しました（推定 OpenAI API コスト約 `$0.010`、Jira/Slack 外部実行なし、`OOMKilled=false` / 再起動 `0`回）。
-- **FDE観点の技術的価値**: 顧客要件（安全な公開Demoと承認付き本番連携の両立）をAPI境界・DynamoDB原子的制限・並列MCPオーケストレーション・低コストARM64運用へ落とし込み、実測データで遅延・コスト・安全性を検証しています。
+- **運用設計のポイント**: 公開Demoの安全性と承認付き本番連携をAPI境界・DynamoDB原子的制限・並列MCPオーケストレーション・低コストARM64構成で両立し、実測データで遅延・コスト・安全性を検証しています。
 
 ## 主な機能
 
